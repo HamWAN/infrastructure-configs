@@ -83,6 +83,25 @@ mail_dkim_selector: "{{ inventory_hostname.split('.')[0] }}"
 # Domains whose mail is signed.  The server's one key (kept under mail_dkim_domain) signs for all of
 # them, so publish the same record at <selector>._domainkey.<domain> for each.
 mail_dkim_sign_domains: "{{ mail_domains }}"
+
+# ---- Authentication results and ARC ----
+# Verify DKIM (OpenDKIM), SPF and DMARC (OpenDMARC) on mail from outside and record the results in
+# an Authentication-Results header.  Observe only: nothing is rejected.  Forged results that claim
+# this server's authserv-id are removed first.
+mail_auth_results: true
+mail_authserv_id: "{{ inventory_hostname }}"
+# ARC-seal mail from outside as it arrives (OpenARC), so forwarded mail carries a verifiable record
+# of the checks above.  OpenARC is not packaged for Debian 13: build it with files/build-openarc.sh
+# and pass the tarball as mail_openarc_tarball (see README, "ARC").  Mailing list mail is also
+# sealed by Mailman itself, which the role does not manage.
+mail_arc: true
+mail_arc_domain: hamwan.org
+mail_arc_selector: "{{ mail_dkim_selector }}-arc"
+# Connections OpenARC leaves alone: this server (Mailman re-injecting list mail, which Mailman seals)
+# and the relay hosts (mail they send is signed, not forwarded).
+mail_arc_skip: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
+# Controller path of the OpenARC build tarball; only needed when /usr/local/sbin/openarc is missing.
+# mail_openarc_tarball: /path/to/openarc-1.3.2-debian13-amd64.tar.gz
 # Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the relay hosts.
 mail_opendkim_trusted: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
 

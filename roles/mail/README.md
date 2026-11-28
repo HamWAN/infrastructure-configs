@@ -103,6 +103,33 @@ are created on the host and never leave it.
   `postconf -P`.
 - Postfix is reloaded only after `postfix check` passes.
 
+## Authentication results and ARC
+
+Mail from outside (not loopback, not the relay hosts) passes through four milters, in this order:
+
+| Milter | Adds | Rejects |
+|---|---|---|
+| spamass-milter | `X-Spam-*` headers | never |
+| OpenDKIM (`mail_auth_results`) | `Authentication-Results: ...; dkim=` (and signs mail from InternalHosts) | never |
+| OpenDMARC (`mail_auth_results`) | `Authentication-Results: ...; spf=` and `dmarc=` | never |
+| OpenARC (`mail_arc`) | an ARC set (`ARC-Seal`, `ARC-Message-Signature`, `ARC-Authentication-Results`) sealing those results | never |
+
+OpenDKIM first removes any Authentication-Results that claim this server's authserv-id
+(`mail_authserv_id`), so a sender cannot forge them into the seal.  Forwarded mail (aliases) is
+sealed on arrival and not changed afterwards, so the seal stays valid at the destination.  Mailing
+list mail is sealed again by Mailman after it adds the subject prefix and footer (Mailman's `[ARC]`
+section in `/etc/mailman3/mailman.cfg`, not managed here).
+
+OpenARC is not packaged for Debian 13, so it is built from source (the maintained fork,
+[flowerysong/OpenARC](https://github.com/flowerysong/OpenARC)) with `files/build-openarc.sh` in a
+Debian 13 container; the script's header has the commands.  Pass the tarball once with
+`-e mail_openarc_tarball=<path>`; later runs leave the installed binary alone.  To upgrade, build the
+new version and remove `/usr/local/sbin/openarc` before the run.  Security updates for OpenARC are
+not automatic: watch its releases.
+
+The ARC key (`mail_arc_selector`) is generated on the host if missing, and the play prints its DNS
+record.
+
 ## Not managed here
 
 Mailman 3, nginx, the aliases themselves (`/etc/aliases`, edited by hand on the primary), certbot

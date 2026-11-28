@@ -29,3 +29,23 @@
     name: opendkim
     state: restarted
   become: true
+
+# The opendmarc and openarc services may not exist yet in check mode.
+- name: Restart opendmarc
+  ansible.builtin.service:
+    name: opendmarc
+    state: restarted
+  when: not ansible_check_mode
+  become: true
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  become: true
+
+- name: Restart openarc
+  ansible.builtin.systemd_service:
+    name: openarc
+    state: restarted
+  when: not ansible_check_mode
+  become: true

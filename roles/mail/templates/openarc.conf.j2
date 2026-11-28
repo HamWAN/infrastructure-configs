@@ -1,0 +1,12 @@
+# {{ inventory_hostname }}: ARC sealing of mail from outside (managed by Ansible, mail role).
+# Verifies any existing ARC chain and seals the message with the Authentication-Results recorded
+# by OpenDKIM and OpenDMARC (same authserv-id), so forwarded mail can still be authenticated.
+AuthservID		{{ mail_authserv_id }}
+Mode			sv
+Domain			{{ mail_arc_domain }}
+Selector		{{ mail_arc_selector }}
+KeyFile			/etc/openarc/keys/{{ mail_arc_selector }}.private
+Canonicalization	relaxed/relaxed
+PeerList		/etc/openarc/peers
+Socket			inet:8894@localhost
+Syslog			true

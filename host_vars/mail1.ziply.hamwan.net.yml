@@ -20,3 +20,5 @@ mail_postfix_host_settings:
 
 # DKIM selector currently published for mail1.
 mail_dkim_selector: mail1-20261127
+# ARC selector published for mail1 (the same key also seals list mail in Mailman).
+mail_arc_selector: mail1-arc-20261127

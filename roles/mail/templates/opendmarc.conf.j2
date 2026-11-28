@@ -1,0 +1,17 @@
+# {{ inventory_hostname }}: DMARC (and SPF) checks on mail from outside (managed by Ansible, mail role).
+# Observe only: results go into Authentication-Results; nothing is rejected and no reports are sent.
+AuthservID		{{ mail_authserv_id }}
+TrustedAuthservIDs	{{ mail_authserv_id }}
+IgnoreHosts		/etc/opendmarc/ignore.hosts
+IgnoreAuthenticatedClients	true
+RejectFailures		false
+FailureReports		false
+SPFSelfValidate		true
+SPFIgnoreResults	true
+RequiredHeaders		false
+PublicSuffixList	/usr/share/publicsuffix/public_suffix_list.dat
+Socket			inet:8893@localhost
+PidFile			/run/opendmarc/opendmarc.pid
+UserID			opendmarc
+UMask			002
+Syslog			true

@@ -16,7 +16,9 @@
   ansible.builtin.apt:
     name: "{{ ['postfix', 'spamassassin', 'spamc', 'spamass-milter', 'razor', 'pyzor', 'opendkim', 'opendkim-tools', 'python3']
               + (['postsrsd'] if mail_srs_enabled | bool else [])
-              + (['sasl2-bin', 'libsasl2-modules'] if mail_submission | bool else []) }}"
+              + (['sasl2-bin', 'libsasl2-modules'] if mail_submission | bool else [])
+              + (['opendmarc'] if mail_auth_results | bool else [])
+              + (['libmilter1.0.1', 'libjansson4', 'libssl3t64'] if mail_arc | bool else []) }}"
     state: present
   become: true
 
@@ -70,7 +72,11 @@
       postscreen_dnsbl_action: "{{ mail_dnsbl_action }}"
       postscreen_greet_action: ignore
       postscreen_denylist_action: ignore
-      smtpd_milters: unix:/spamass/spamass.sock, inet:127.0.0.1:8891
+      # Order matters: OpenDMARC reads OpenDKIM's result, and OpenARC seals both.
+      smtpd_milters: >-
+        {{ (['unix:/spamass/spamass.sock', 'inet:127.0.0.1:8891']
+            + (['inet:127.0.0.1:8893'] if mail_auth_results | bool else [])
+            + (['inet:127.0.0.1:8894'] if mail_arc | bool else [])) | join(', ') }}
       non_smtpd_milters: inet:127.0.0.1:8891
       milter_default_action: accept
       milter_protocol: "6"
@@ -371,6 +377,12 @@
     enabled: true
     state: started
   become: true
+
+# ---- Authentication results (OpenDMARC) and ARC sealing (OpenARC) ----
+
+- name: Authentication results and ARC
+  ansible.builtin.include_tasks: arc.yml
+  when: mail_auth_results | bool or mail_arc | bool
 
 # ---- Weekly filter report ----
 
