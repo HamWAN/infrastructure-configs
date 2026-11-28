@@ -1,0 +1,5 @@
+# Valid recipients, read from {{ mail_primary_host }} (managed by Ansible, mail role).
+# Rerun the play after aliases or lists change on the primary.
+{% for address in mail_backup_recipients %}
+{{ address }} OK
+{% endfor %}

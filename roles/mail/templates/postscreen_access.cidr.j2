@@ -1,0 +1,4 @@
+# postscreen allowlist: HamWAN address space is never screened (2026-11-27)
+{% for net in mail_unfiltered_networks %}
+{{ net }}	permit
+{% endfor %}

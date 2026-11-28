@@ -1,0 +1,313 @@
+---
+# tasks file for mail.  Run with --check --diff first: every step reads and compares before
+# it writes, and a check run lists exactly what a real run would change.
+
+- name: Check the role variables
+  ansible.builtin.assert:
+    that:
+      - mail_role in ['primary', 'backup']
+      - mail_dnsbl_action in ['ignore', 'enforce']
+      - mail_role == 'primary' or mail_primary_host | length > 0
+    fail_msg: "mail_role must be primary or backup, mail_dnsbl_action ignore or enforce, and a backup needs mail_primary_host."
+
+# ---- Packages ----
+
+- name: Install the mail packages
+  ansible.builtin.apt:
+    name: "{{ ['postfix', 'spamassassin', 'spamc', 'spamass-milter', 'razor', 'pyzor', 'opendkim', 'opendkim-tools', 'python3']
+              + (['postsrsd'] if mail_srs_enabled | bool else []) }}"
+    state: present
+  become: true
+
+# ---- TLS: Postfix must not be pointed at a certificate that does not exist ----
+
+- name: Look for the TLS certificate
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ mail_tls_cert_name }}/fullchain.pem"
+  register: mail_cert
+  become: true
+
+- name: Stop if the TLS certificate is missing
+  ansible.builtin.assert:
+    that: mail_cert.stat.exists
+    fail_msg: >-
+      /etc/letsencrypt/live/{{ mail_tls_cert_name }}/fullchain.pem does not exist.  Obtain the
+      certificate first (see the role README, "TLS"), then run the play again.
+
+- name: Install the certbot hook that reloads Postfix after a renewal
+  ansible.builtin.copy:
+    src: postfix-reload
+    dest: /etc/letsencrypt/renewal-hooks/deploy/postfix-reload
+    mode: "0755"
+  become: true
+
+# ---- Postfix main.cf: one key at a time, so settings this role does not manage are left alone ----
+
+- name: Work out the main.cf settings
+  ansible.builtin.set_fact:
+    mail_postfix_settings: >-
+      {{ mail_postfix_common
+         | combine(mail_postfix_srs if mail_srs_enabled | bool else {})
+         | combine(mail_postfix_backup if mail_role == 'backup' else {})
+         | combine(mail_postfix_host_settings) }}
+  vars:
+    mail_sender_check_list: >-
+      {{ mail_sender_checks if mail_sender_checks_enforce | bool
+         else mail_sender_checks | map('regex_replace', '^', 'warn_if_reject ') | list }}
+    mail_postfix_common:
+      myhostname: "{{ inventory_hostname }}"
+      mynetworks: "{{ mail_mynetworks }}"
+      smtpd_relay_restrictions: permit_mynetworks permit_sasl_authenticated defer_unauth_destination
+      smtpd_recipient_restrictions: "{{ (['permit_mynetworks', 'permit_sasl_authenticated'] + mail_sender_check_list) | join(', ') }}"
+      smtpd_helo_required: "{{ mail_helo_required | ternary('yes', 'no') }}"
+      disable_vrfy_command: "yes"
+      postscreen_access_list: permit_mynetworks, cidr:/etc/postfix/postscreen_access.cidr
+      postscreen_dnsbl_sites: "{{ mail_dnsbl_sites }}"
+      postscreen_dnsbl_threshold: "{{ mail_dnsbl_threshold }}"
+      postscreen_dnsbl_action: "{{ mail_dnsbl_action }}"
+      postscreen_greet_action: ignore
+      postscreen_denylist_action: ignore
+      smtpd_milters: unix:/spamass/spamass.sock, inet:127.0.0.1:8891
+      non_smtpd_milters: inet:127.0.0.1:8891
+      milter_default_action: accept
+      milter_protocol: "6"
+      milter_connect_macros: j {daemon_name} v {if_name} _
+      header_checks: regexp:/etc/postfix/header_checks
+      smtpd_tls_cert_file: "/etc/letsencrypt/live/{{ mail_tls_cert_name }}/fullchain.pem"
+      smtpd_tls_key_file: "/etc/letsencrypt/live/{{ mail_tls_cert_name }}/privkey.pem"
+      smtpd_tls_security_level: may
+      smtp_tls_security_level: may
+    mail_postfix_srs:
+      sender_canonical_maps: tcp:127.0.0.1:10001
+      sender_canonical_classes: envelope_sender
+      recipient_canonical_maps: tcp:127.0.0.1:10002
+      recipient_canonical_classes: envelope_recipient, header_recipient
+    mail_postfix_backup:
+      mydestination: $myhostname, localhost
+      relay_domains: "{{ mail_domains | join(', ') }}"
+      relay_recipient_maps: hash:/etc/postfix/relay_recipients, regexp:/etc/postfix/relay_recipients_srs
+      transport_maps: hash:/etc/postfix/transport
+      recipient_delimiter: "+"
+
+- name: Read the current main.cf values
+  ansible.builtin.command:
+    argv: "{{ ['postconf', '-h'] + (mail_postfix_settings.keys() | list) }}"
+  register: mail_postconf_now
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Stop if postconf did not answer for every setting
+  ansible.builtin.assert:
+    that: mail_postconf_now.stdout_lines | length == mail_postfix_settings | length
+    fail_msg: >-
+      postconf returned {{ mail_postconf_now.stdout_lines | length }} values for
+      {{ mail_postfix_settings | length }} settings; an unknown parameter name?
+
+- name: Find the main.cf settings that differ
+  ansible.builtin.set_fact:
+    mail_postfix_now: "{{ dict(mail_postfix_settings.keys() | list | zip(mail_postconf_now.stdout_lines)) }}"
+    mail_postfix_changes: >-
+      {%- set changes = [] -%}
+      {%- for key, value in mail_postfix_settings.items() -%}
+      {%- if dict(mail_postfix_settings.keys() | list | zip(mail_postconf_now.stdout_lines))[key] != value | string -%}
+      {%- set _ = changes.append(key) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ changes }}
+
+- name: Show the main.cf settings that will change
+  ansible.builtin.debug:
+    msg: "{{ item }}: '{{ mail_postfix_now[item] }}' -> '{{ mail_postfix_settings[item] }}'"
+  loop: "{{ mail_postfix_changes }}"
+
+- name: Change the main.cf settings that differ
+  ansible.builtin.command:
+    argv: >-
+      {%- set args = ['postconf', '-e'] -%}
+      {%- for key in mail_postfix_changes -%}
+      {%- set _ = args.append(key ~ '=' ~ mail_postfix_settings[key]) -%}
+      {%- endfor -%}
+      {{ args }}
+  when: mail_postfix_changes | length > 0
+  changed_when: true
+  become: true
+  notify: Reload Postfix
+
+# ---- Postfix master.cf: postscreen in front of smtpd on port 25 ----
+
+- name: Read the current master.cf services
+  ansible.builtin.command:
+    argv: "{{ ['postconf', '-M'] + (mail_master_services.keys() | list) }}"
+  register: mail_master_now
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Change the master.cf services that differ
+  ansible.builtin.command:
+    argv: ['postconf', '-M', "{{ item.key }}={{ item.value }}"]
+  loop: "{{ mail_master_services | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}: {{ item.value }}"
+  when: >-
+    (mail_master_now.stdout_lines | select('match', '^' ~ (item.key.split('/')[0] | regex_escape) ~ '\s+' ~ item.key.split('/')[1] ~ '\s')
+     | map('split') | list | first | default([])) != item.value.split()
+  changed_when: true
+  become: true
+  notify: Reload Postfix
+
+- name: Install the postscreen allowlist and the header checks
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/postfix/{{ item }}"
+    mode: "0644"
+  loop:
+    - postscreen_access.cidr
+    - header_checks
+  become: true
+  notify: Reload Postfix
+
+# ---- Backup MX: accept mail only for recipients that exist on the primary, pass it to the primary ----
+
+- name: Build the backup's recipient list from the primary
+  ansible.builtin.include_tasks: backup.yml
+  when: mail_role == 'backup'
+
+# ---- SpamAssassin ----
+
+- name: Install SpamAssassin local.cf (only when the private allowlist is supplied)
+  ansible.builtin.template:
+    src: local.cf.j2
+    dest: /etc/spamassassin/local.cf
+    mode: "0644"
+  when: mail_spamassassin_allowlist is defined
+  become: true
+  notify: Restart spamd
+
+- name: Note that local.cf was left alone
+  ansible.builtin.debug:
+    msg: "mail_spamassassin_allowlist is not set (it is private), so /etc/spamassassin/local.cf was not compared or changed."
+  when: mail_spamassassin_allowlist is not defined
+
+- name: Configure spamass-milter
+  ansible.builtin.lineinfile:
+    path: /etc/default/spamass-milter
+    # Only the real setting: Debian's file also has commented examples such as #OPTIONS="${OPTIONS} -m".
+    regexp: '^OPTIONS='
+    line: >-
+      OPTIONS="-u spamass-milter{{ '' if mail_spam_tag_subject | bool else ' -m' }} -i 127.0.0.1,{{ mail_unfiltered_networks | join(',') }}"
+  become: true
+  notify: Restart spamass-milter
+
+- name: Keep spamd and spamass-milter running
+  ansible.builtin.service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [spamd, spamass-milter]
+  become: true
+
+# ---- SRS ----
+
+- name: Configure postsrsd
+  ansible.builtin.lineinfile:
+    path: /etc/default/postsrsd
+    regexp: "^#?\\s*{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+  loop:
+    - { key: SRS_DOMAIN, value: "{{ mail_srs_domain }}" }
+    - { key: SRS_EXCLUDE_DOMAINS, value: "{{ mail_srs_exclude_domains }}" }
+  when: mail_srs_enabled | bool
+  become: true
+  notify: Restart postsrsd
+
+- name: Keep postsrsd running
+  ansible.builtin.service:
+    name: postsrsd
+    enabled: true
+    state: started
+  when: mail_srs_enabled | bool
+  become: true
+
+# ---- DKIM ----
+
+- name: Install the OpenDKIM configuration
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: opendkim.conf.j2, dest: /etc/opendkim.conf }
+    - { src: key.table.j2, dest: /etc/opendkim/key.table }
+    - { src: signing.table.j2, dest: /etc/opendkim/signing.table }
+    - { src: trusted.hosts.j2, dest: /etc/opendkim/trusted.hosts }
+  loop_control:
+    label: "{{ item.dest }}"
+  become: true
+  notify: Restart opendkim
+
+- name: Look for this server's DKIM key
+  ansible.builtin.stat:
+    path: "/etc/opendkim/keys/{{ mail_dkim_domain }}/{{ mail_dkim_selector }}.private"
+  register: mail_dkim_key
+  become: true
+
+- name: Generate this server's DKIM key (never stored in this repository)
+  ansible.builtin.shell: |
+    set -e
+    mkdir -p /etc/opendkim/keys/{{ mail_dkim_domain }}
+    cd /etc/opendkim/keys/{{ mail_dkim_domain }}
+    opendkim-genkey -b 2048 -r -s {{ mail_dkim_selector }} -d {{ mail_dkim_domain }}
+    chown -R opendkim:opendkim /etc/opendkim/keys
+    chmod 600 {{ mail_dkim_selector }}.private
+  args:
+    creates: "/etc/opendkim/keys/{{ mail_dkim_domain }}/{{ mail_dkim_selector }}.private"
+  when: not mail_dkim_key.stat.exists
+  become: true
+  notify: Restart opendkim
+
+- name: Read the DKIM public key
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    tr -d '\n\t' < /etc/opendkim/keys/{{ mail_dkim_domain }}/{{ mail_dkim_selector }}.txt
+    | sed -E 's/" *"//g; s/.*p=([A-Za-z0-9+\/=]+).*/\1/'
+  args:
+    executable: /bin/bash
+  register: mail_dkim_pub
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  become: true
+
+- name: Show the DKIM DNS record to publish (TXT)
+  ansible.builtin.debug:
+    msg: >-
+      {{ mail_dkim_selector }}._domainkey.{{ mail_dkim_domain }} TXT
+      "v=DKIM1; k=rsa; h=sha256; p={{ mail_dkim_pub.stdout }}"
+      (opendkim-genkey writes h=rsa-sha256, which is wrong; publish h=sha256 as shown.)
+  when: mail_dkim_pub.stdout | length > 0
+
+- name: Keep opendkim running
+  ansible.builtin.service:
+    name: opendkim
+    enabled: true
+    state: started
+  become: true
+
+# ---- Weekly filter report ----
+
+- name: Install the weekly filter report script
+  ansible.builtin.copy:
+    src: mail-filter-report
+    dest: /usr/local/sbin/mail-filter-report
+    mode: "0755"
+  become: true
+
+- name: Schedule the weekly filter report (only when the private recipient list is supplied)
+  ansible.builtin.template:
+    src: mail-filter-report.cron.j2
+    dest: /etc/cron.d/mail-filter-report
+    mode: "0644"
+  when: mail_report_recipients is defined
+  become: true

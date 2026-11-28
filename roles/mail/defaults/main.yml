@@ -1,0 +1,91 @@
+---
+# Defaults for the mail role (lowest precedence: group_vars, host_vars or -e override them).
+# See README.md for the design.  Host-specific values for mail1 are in
+# host_vars/mail1.ziply.hamwan.net.yml.
+
+# primary: receives and delivers mail for the HamWAN domains (aliases, Mailman), relays for HamWAN.
+# backup:  backup MX and backup relay.  Accepts mail for the HamWAN domains only for recipients
+#          that exist on the primary, and passes it on to the primary.
+mail_role: primary
+
+# Required for a backup: the primary's inventory name.  Its aliases and Mailman lists are read to
+# build the backup's list of valid recipients, and mail for the HamWAN domains is passed to it.
+mail_primary_host: mail1.ziply.hamwan.net
+
+# The HamWAN mail domains.  The primary delivers them locally (mydestination in its host_vars);
+# a backup relays them to the primary.
+mail_domains:
+  - hamwan.org
+  - hamwan.net
+
+# Networks allowed to relay through this server (Postfix mynetworks).
+mail_mynetworks: "44.25.0.0/16 44.12.9.0/24 127.0.0.0/8 [2604:5000:20::]/48 [::ffff:127.0.0.0]/104 [::1]/128"
+
+# Networks never screened by postscreen or scored by SpamAssassin.
+mail_unfiltered_networks:
+  - 44.25.0.0/16
+
+# ---- Filtering, stage 1: at connection (postscreen) ----
+# Weighted blocklists.  A client whose total reaches the threshold is listed.
+mail_dnsbl_sites: "zen.spamhaus.org=127.0.0.[2..11]*3, bl.mailspike.net=127.0.0.2*2, list.dnswl.org=127.0.[0..255].[0..3]*-2"
+mail_dnsbl_threshold: 3
+# ignore = log only.  enforce = refuse listed clients.
+mail_dnsbl_action: ignore
+# Sender checks.  false = only log what would be refused (warn_if_reject).
+mail_sender_checks_enforce: false
+mail_sender_checks:
+  - reject_invalid_helo_hostname
+  - reject_non_fqdn_sender
+  - reject_unknown_sender_domain
+mail_helo_required: false
+
+# ---- Filtering, stage 2: content (SpamAssassin via spamass-milter) ----
+mail_spam_required_score: "5.0"
+mail_spam_use_razor: true
+mail_spam_use_pyzor: true
+# false = add X-Spam headers only (spamass-milter -m).  true = also prefix the subject of flagged
+# mail with mail_spam_subject_tag.  Content scores never cause a rejection.
+mail_spam_tag_subject: false
+mail_spam_subject_tag: "*****SPAM*****"
+
+# Site-private SpamAssassin allowlist lines (for example "whitelist_from someone@example.org").
+# They name people, so they are not kept in this public repository: pass them with
+# -e @<private vars file>.  While this is undefined, local.cf is left as it is on the host.
+# mail_spamassassin_allowlist: []
+
+# ---- Forwarding ----
+# SRS rewrites the envelope sender of mail forwarded by aliases.  Only the primary forwards.
+mail_srs_enabled: "{{ mail_role == 'primary' }}"
+mail_srs_domain: hamwan.org
+mail_srs_exclude_domains: "hamwan.net,mailman.hamwan.org,{{ inventory_hostname }},ziply.hamwan.net"
+
+# DKIM signing for hamwan.org.  Each server has its own selector.  The key is generated on the host
+# if it is missing, and the play prints the DNS record to publish.
+mail_dkim_domain: hamwan.org
+mail_dkim_selector: "{{ inventory_hostname.split('.')[0] }}"
+# Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the networks it relays for.
+mail_opendkim_trusted:
+  - 127.0.0.1
+  - "::1"
+  - 44.25.0.0/16
+  - 44.12.9.0/24
+  - 2604:5000:20::/48
+
+# ---- TLS ----
+# certbot certificate name; the certificate covers the host name and the service names (README).
+mail_tls_cert_name: "{{ inventory_hostname }}"
+
+# ---- Weekly filter report ----
+# Recipients name people, so they are not kept here: pass them with -e @<private vars file>.
+# While this is undefined, the cron file is left as it is on the host.
+# mail_report_recipients: []
+
+# Extra main.cf settings for this host (for example the primary's Mailman and alias delivery).
+mail_postfix_host_settings: {}
+
+# master.cf services this role manages: postscreen answers port 25 and hands clients to smtpd.
+mail_master_services:
+  smtp/inet: "smtp inet n - y - 1 postscreen"
+  smtpd/pass: "smtpd pass - - y - - smtpd"
+  dnsblog/unix: "dnsblog unix - - y - 0 dnsblog"
+  tlsproxy/unix: "tlsproxy unix - - y - 0 tlsproxy"

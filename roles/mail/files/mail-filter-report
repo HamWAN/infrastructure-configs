@@ -1,0 +1,164 @@
+#!/usr/bin/python3 -I
+"""Weekly mail filter report for mail1.ziply.hamwan.net (observe phase).
+
+Lists every message mail1 accepted from outside HamWAN in the period, with
+what Phase 1's filters *would* have done: DNSBL rank from postscreen, sender
+check warnings (warn_if_reject), and the SpamAssassin score. Nothing here
+refuses or changes mail; it only reads the journal.
+
+  mail-filter-report [--days 7] [--mail ADDR[,ADDR]]   (no --mail = print)
+
+Installed 2026-11-27. Config: HamWAN Mail Filtering Plan, Phase 0/1.
+"""
+import argparse, ipaddress, re, subprocess, sys, collections, datetime, email.utils
+
+DNSBL_THRESHOLD = 3      # postscreen_dnsbl_threshold
+SA_THRESHOLD = 5.0       # SpamAssassin required_score
+INSIDE = [ipaddress.ip_network(n) for n in (
+    "44.25.0.0/16", "44.12.9.0/24", "127.0.0.0/8", "::1/128", "2604:5000:20::/48", "::ffff:127.0.0.0/104")]
+
+def inside(ip):
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    return any(a in n for n in INSIDE)
+
+def journal(days):
+    idents = ["postfix/postscreen", "postfix/smtpd", "postfix/submission/smtpd", "postfix/cleanup", "postfix/qmgr",
+              "postfix/local", "postfix/smtp", "postfix/lmtp", "postfix/error", "spamd"]
+    cmd = ["journalctl", "--no-pager", "-o", "short-iso", "--since", f"-{days}d"]
+    for i in idents:
+        cmd += ["-t", i]
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace").stdout.splitlines()
+
+R_LINE = re.compile(r"^(\S+) \S+ (\S+?)(?:\[\d+\])?: (.*)$")
+R_RANK = re.compile(r"DNSBL rank (-?\d+) for \[([0-9a-fA-F.:]+)\]")
+R_PREGREET = re.compile(r"PREGREET \d+ after \S+ from \[([0-9a-fA-F.:]+)\]")
+R_PSCONN = re.compile(r"CONNECT from \[([0-9a-fA-F.:]+)\]")
+R_CLIENT = re.compile(r"^([0-9A-Za-z]{6,}): client=(\S+?)\[([0-9a-fA-F.:]+)\]")
+R_WARN = re.compile(r"NOQUEUE: reject_warning: RCPT from (\S+?)\[([0-9a-fA-F.:]+)\]: \d{3} [0-9.]+ (.*?); from=<([^>]*)> to=<([^>]*)>")
+R_REJ = re.compile(r"NOQUEUE: reject: RCPT from (\S+?)\[([0-9a-fA-F.:]+)\]: \d{3} [0-9.]+ (.*?); from=<([^>]*)> to=<([^>]*)>")
+R_QID = r"^([0-9A-Za-z]{6,}): "
+R_MSGID = re.compile(R_QID + r"message-id=<?([^>\s]*)>?")
+R_SUBJ = re.compile(R_QID + r"info: header Subject: (.*?) from \S+; from=<([^>]*)> to=<([^>]*)>")
+R_FROM = re.compile(R_QID + r"from=<([^>]*)>, size=")
+R_TO = re.compile(R_QID + r"to=<([^>]*)>,(?: orig_to=<([^>]*)>,)? relay=([^,]+),.*status=(\w+)")
+R_SPAMD = re.compile(r"result: (\S) (-?[\d.]+) - (\S*) .*mid=<?([^>,\s]*)>?")
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--mail", help="comma-separated recipients; omit to print")
+    a = ap.parse_args()
+
+    rank = {}                    # ip -> max DNSBL rank
+    pregreet = set()
+    ps_ips = set()
+    clients = {}                 # qid -> (host, ip, ts)
+    warns = []                   # (ts, host, ip, reason, from, to)
+    rejects = collections.Counter()
+    msgid, subj, sender = {}, {}, {}
+    dests = collections.defaultdict(set)
+    sa = {}                      # message-id -> (flag, score, tests)
+    for line in journal(a.days):
+        m = R_LINE.match(line)
+        if not m:
+            continue
+        ts, ident, msg = m.groups()
+        if ident == "postfix/postscreen":
+            if (r := R_RANK.search(msg)):
+                rank[r[2]] = max(rank.get(r[2], -99), int(r[1]))
+            elif (r := R_PREGREET.search(msg)):
+                pregreet.add(r[1])
+            elif (r := R_PSCONN.search(msg)) and not inside(r[1]):
+                ps_ips.add(r[1])
+        elif ident in ("postfix/smtpd", "postfix/submission/smtpd"):
+            if (r := R_CLIENT.match(msg)):
+                clients[r[1]] = (r[2], r[3], ts)
+            elif (r := R_WARN.search(msg)) and not inside(r[2]):
+                warns.append((ts, r[1], r[2], r[3], r[4], r[5]))
+            elif (r := R_REJ.search(msg)) and not inside(r[2]):
+                rejects[r[3].split(":")[-1].strip()[:60]] += 1
+        elif ident == "postfix/cleanup":
+            if (r := R_MSGID.match(msg)):
+                msgid[r[1]] = r[2]
+            elif (r := R_SUBJ.match(msg)):
+                subj.setdefault(r[1], r[2])
+        elif ident == "postfix/qmgr":
+            if (r := R_FROM.match(msg)):
+                sender[r[1]] = r[2]
+        elif ident in ("postfix/local", "postfix/smtp", "postfix/lmtp", "postfix/error"):
+            if (r := R_TO.match(msg)):
+                d = r[3] or r[2]
+                dests[r[1]].add(d + " (list)" if ident == "postfix/lmtp" else d)
+        elif ident == "spamd":
+            if (r := R_SPAMD.search(msg)):
+                sa[r[4]] = (r[1], float(r[2]), r[3])
+
+    rows = []
+    for qid, (host, ip, ts) in clients.items():
+        if inside(ip):
+            continue
+        s = sa.get(msgid.get(qid, ""), None)
+        rk = rank.get(ip)
+        why = []
+        if rk is not None and rk >= DNSBL_THRESHOLD:
+            why.append(f"DNSBL rank {rk}")
+        if ip in pregreet:
+            why.append("pregreet")
+        w = [x for x in warns if x[2] == ip and x[4] == sender.get(qid, x[4])]
+        why += sorted({x[3].split(":")[-1].strip() for x in w})
+        flagged = s is not None and s[1] >= SA_THRESHOLD
+        rows.append(dict(ts=ts[:16].replace("T", " "), host=host, ip=ip, qid=qid,
+                         sender=sender.get(qid, "?") or "<>", subj=subj.get(qid, "(no subject logged)"),
+                         dest=", ".join(sorted(dests.get(qid, []))) or "?",
+                         score=("%.1f" % s[1]) if s else "n/a", tests=s[2] if s else "",
+                         refuse=why, flagged=flagged))
+    rows.sort(key=lambda r: r["ts"])
+    would = [r for r in rows if r["refuse"]]
+    flag = [r for r in rows if r["flagged"] and not r["refuse"]]
+    clean = [r for r in rows if not r["refuse"] and not r["flagged"]]
+    spam_conns = len([ip for ip in ps_ips if rank.get(ip, -99) >= DNSBL_THRESHOLD])
+
+    def block(title, items, note):
+        out = [f"\n== {title} ({len(items)}) ==", note]
+        for r in items:
+            out.append(f"\n{r['ts']}  {r['host']} [{r['ip']}]")
+            out.append(f"  From:    {r['sender']}")
+            out.append(f"  Subject: {r['subj']}")
+            out.append(f"  To:      {r['dest']}")
+            out.append(f"  SA score {r['score']}" + (f"  ({r['tests'][:150]})" if r['tests'] else ""))
+            if r["refuse"]:
+                out.append("  Would refuse: " + "; ".join(r["refuse"]))
+        return out
+
+    end = datetime.date.today()
+    start = end - datetime.timedelta(days=a.days)
+    L = [f"mail1 filter report, {start} to {end} (observe mode: nothing was refused, held or changed)",
+         "",
+         f"Messages accepted from outside HamWAN: {len(rows)}",
+         f"  would be refused in Phase 3:  {len(would)}   <- check these for legitimate mail",
+         f"  flagged by SpamAssassin (>= {SA_THRESHOLD}): {len(flag)} more",
+         f"  clean:                        {len(clean)}",
+         f"Outside connections from DNSBL-listed IPs (rank >= {DNSBL_THRESHOLD}): {spam_conns} of {len(ps_ips)} connecting IPs",
+         "Refused today already (unchanged rules): " + (", ".join(f"{v} {k}" for k, v in rejects.most_common()) or "none"),
+         "",
+         "Gate to Phase 3: 4 consecutive weekly reports in which nothing in the first list is legitimate mail."]
+    L += block("Would be refused in Phase 3", would,
+               "DNSBL-listed sender or failed sender check. If any of these is legitimate, reply to say so.")
+    L += block("Flagged by SpamAssassin only", flag, "Would get a [SPAM?] subject tag in Phase 4; still delivered.")
+    L += block("Clean", clean, "Accepted, not listed, score below threshold.")
+    text = "\n".join(L) + "\n"
+
+    if not a.mail:
+        sys.stdout.write(text)
+        return
+    msg = (f"From: mail1 filter report <postmaster@hamwan.org>\nTo: {a.mail}\n"
+           f"Subject: mail1 filter report {start} to {end}: {len(would)} would be refused\n"
+           f"Date: {email.utils.formatdate(localtime=True)}\n"
+           "Content-Type: text/plain; charset=utf-8\nAuto-Submitted: auto-generated\n\n" + text)
+    subprocess.run(["/usr/sbin/sendmail", "-t", "-f", "postmaster@hamwan.org"], input=msg.encode(), check=True)
+
+if __name__ == "__main__":
+    main()

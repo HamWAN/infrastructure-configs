@@ -1,0 +1,31 @@
+---
+# handlers file for mail
+
+- name: Reload Postfix
+  ansible.builtin.shell: postfix check && systemctl reload postfix
+  changed_when: true
+  become: true
+
+- name: Restart spamd
+  ansible.builtin.service:
+    name: spamd
+    state: restarted
+  become: true
+
+- name: Restart spamass-milter
+  ansible.builtin.service:
+    name: spamass-milter
+    state: restarted
+  become: true
+
+- name: Restart postsrsd
+  ansible.builtin.service:
+    name: postsrsd
+    state: restarted
+  become: true
+
+- name: Restart opendkim
+  ansible.builtin.service:
+    name: opendkim
+    state: restarted
+  become: true

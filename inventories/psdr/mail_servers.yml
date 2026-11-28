@@ -1,0 +1,6 @@
+---
+# Static group for mail.yml; the hosts themselves come from the portal inventory (hosts.sh).
+# Add the Westin server here with mail_role: backup in its host_vars when it exists.
+mail_servers:
+  hosts:
+    mail1.ziply.hamwan.net:
