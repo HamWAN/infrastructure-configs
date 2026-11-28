@@ -356,12 +356,13 @@
   failed_when: false
   become: true
 
-- name: Show the DKIM DNS record to publish (TXT)
+- name: Show the DKIM DNS records to publish (TXT, one per signed domain, same key)
   ansible.builtin.debug:
     msg: >-
-      {{ mail_dkim_selector }}._domainkey.{{ mail_dkim_domain }} TXT
+      {{ mail_dkim_selector }}._domainkey.{{ item }} TXT
       "v=DKIM1; k=rsa; h=sha256; p={{ mail_dkim_pub.stdout }}"
       (opendkim-genkey writes h=rsa-sha256, which is wrong; publish h=sha256 as shown.)
+  loop: "{{ mail_dkim_sign_domains }}"
   when: mail_dkim_pub.stdout | length > 0
 
 - name: Keep opendkim running

@@ -80,6 +80,9 @@ mail_srs_exclude_domains: "hamwan.net,mailman.hamwan.org,{{ inventory_hostname }
 # if it is missing, and the play prints the DNS record to publish.
 mail_dkim_domain: hamwan.org
 mail_dkim_selector: "{{ inventory_hostname.split('.')[0] }}"
+# Domains whose mail is signed.  The server's one key (kept under mail_dkim_domain) signs for all of
+# them, so publish the same record at <selector>._domainkey.<domain> for each.
+mail_dkim_sign_domains: "{{ mail_domains }}"
 # Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the relay hosts.
 mail_opendkim_trusted: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
 

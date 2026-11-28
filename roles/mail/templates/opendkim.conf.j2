@@ -1,4 +1,4 @@
-# {{ inventory_hostname }}: DKIM signing for {{ mail_dkim_domain }} (managed by Ansible, mail role).
+# {{ inventory_hostname }}: DKIM signing for {{ mail_dkim_sign_domains | join(', ') }} (managed by Ansible, mail role).
 # Sign only: inbound mail is not verified or modified here (SpamAssassin checks DKIM).
 Syslog			yes
 SyslogSuccess		yes

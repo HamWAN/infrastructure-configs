@@ -1,1 +1,3 @@
-*@{{ mail_dkim_domain }} {{ mail_dkim_selector }}._domainkey.{{ mail_dkim_domain }}
+{% for domain in mail_dkim_sign_domains %}
+*@{{ domain }} {{ mail_dkim_selector }}._domainkey.{{ domain }}
+{% endfor %}
