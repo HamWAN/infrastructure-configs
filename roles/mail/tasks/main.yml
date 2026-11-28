@@ -15,7 +15,8 @@
 - name: Install the mail packages
   ansible.builtin.apt:
     name: "{{ ['postfix', 'spamassassin', 'spamc', 'spamass-milter', 'razor', 'pyzor', 'opendkim', 'opendkim-tools', 'python3']
-              + (['postsrsd'] if mail_srs_enabled | bool else []) }}"
+              + (['postsrsd'] if mail_srs_enabled | bool else [])
+              + (['sasl2-bin', 'libsasl2-modules'] if mail_submission | bool else []) }}"
     state: present
   become: true
 
@@ -57,7 +58,9 @@
     mail_postfix_common:
       myhostname: "{{ inventory_hostname }}"
       mynetworks: "{{ mail_mynetworks }}"
-      smtpd_relay_restrictions: permit_mynetworks permit_sasl_authenticated defer_unauth_destination
+      # reject (5xx), not Postfix's default defer (4xx): a host that may not relay is told at once,
+      # instead of its mail server retrying for days before it bounces.
+      smtpd_relay_restrictions: permit_mynetworks permit_sasl_authenticated reject_unauth_destination
       smtpd_recipient_restrictions: "{{ (['permit_mynetworks', 'permit_sasl_authenticated'] + mail_sender_check_list) | join(', ') }}"
       smtpd_helo_required: "{{ mail_helo_required | ternary('yes', 'no') }}"
       disable_vrfy_command: "yes"
@@ -77,6 +80,11 @@
       smtpd_tls_key_file: "/etc/letsencrypt/live/{{ mail_tls_cert_name }}/privkey.pem"
       smtpd_tls_security_level: may
       smtp_tls_security_level: may
+      anvil_rate_time_unit: "{{ mail_rate_time_unit }}"
+      smtpd_client_message_rate_limit: "{{ mail_client_message_rate_limit }}"
+      smtpd_client_recipient_rate_limit: "{{ mail_client_recipient_rate_limit }}"
+      smtpd_client_event_limit_exceptions: "{{ mail_loopback }}"
+      cyrus_sasl_config_path: /etc/postfix/sasl
     mail_postfix_srs:
       sender_canonical_maps: tcp:127.0.0.1:10001
       sender_canonical_classes: envelope_sender
@@ -154,6 +162,74 @@
     (mail_master_now.stdout_lines | select('match', '^' ~ (item.key.split('/')[0] | regex_escape) ~ '\s+' ~ item.key.split('/')[1] ~ '\s')
      | map('split') | list | first | default([])) != item.value.split()
   changed_when: true
+  become: true
+  notify: Reload Postfix
+
+- name: Read the current submission service
+  ansible.builtin.command:
+    argv: ['postconf', '-M', 'submission/inet']
+  register: mail_submission_now
+  changed_when: false
+  check_mode: false
+  when: mail_submission | bool
+  become: true
+
+# postconf -M prints the service with its -o options on the same line, and setting it replaces
+# the whole entry (options included), so compare only the eight service fields.
+- name: Add or change the submission service (port 587)
+  ansible.builtin.command:
+    argv: ['postconf', '-M', "submission/inet={{ mail_submission_service }}"]
+  when:
+    - mail_submission | bool
+    - (mail_submission_now.stdout_lines | first | default('')).split()[:8] != mail_submission_service.split()
+  changed_when: true
+  become: true
+  notify: Reload Postfix
+
+- name: Read the current submission service options
+  ansible.builtin.command:
+    argv: "{{ ['postconf', '-P'] + (mail_submission_params.keys() | map('regex_replace', '^', 'submission/inet/') | list) }}"
+  register: mail_submission_params_now
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: mail_submission | bool
+  become: true
+
+- name: Set the submission service options that differ
+  ansible.builtin.command:
+    argv: ['postconf', '-P', "submission/inet/{{ item.key }}={{ item.value }}"]
+  loop: "{{ mail_submission_params | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+  when:
+    - mail_submission | bool
+    - ('submission/inet/' ~ item.key ~ ' = ' ~ item.value) not in (mail_submission_params_now.stdout_lines | default([]))
+  changed_when: true
+  become: true
+  notify: Reload Postfix
+
+- name: Configure Cyrus SASL for submission logins
+  ansible.builtin.copy:
+    dest: /etc/postfix/sasl/smtpd.conf
+    mode: "0644"
+    content: |
+      # Logins for the submission service (managed by Ansible, mail role).
+      # Accounts: saslpasswd2 -c -f /etc/sasldb2 -u {{ mail_dkim_domain }} <name>
+      pwcheck_method: auxprop
+      auxprop_plugin: sasldb
+      sasldb_path: /etc/sasldb2
+      mech_list: PLAIN LOGIN
+  when: mail_submission | bool
+  become: true
+  notify: Reload Postfix
+
+- name: Let Postfix read the account database
+  ansible.builtin.user:
+    name: postfix
+    groups: sasl
+    append: true
+  when: mail_submission | bool
   become: true
   notify: Reload Postfix
 

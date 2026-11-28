@@ -1,21 +1,30 @@
 #!/usr/bin/python3 -I
-"""Weekly mail filter report for mail1.ziply.hamwan.net (observe phase).
+"""Weekly mail filter report for a HamWAN mail server (managed by Ansible, mail role).
 
-Lists every message mail1 accepted from outside HamWAN in the period, with
-what Phase 1's filters *would* have done: DNSBL rank from postscreen, sender
-check warnings (warn_if_reject), and the SpamAssassin score. Nothing here
-refuses or changes mail; it only reads the journal.
+Lists every message the server accepted in the period from anything other than
+its relay hosts (Postfix mynetworks), with what the filters did or would have
+done: DNSBL rank from postscreen, sender check results, and the SpamAssassin
+score. It only reads the journal.
 
   mail-filter-report [--days 7] [--mail ADDR[,ADDR]]   (no --mail = print)
-
-Installed 2026-11-27. Config: HamWAN Mail Filtering Plan, Phase 0/1.
 """
 import argparse, ipaddress, re, subprocess, sys, collections, datetime, email.utils
 
 DNSBL_THRESHOLD = 3      # postscreen_dnsbl_threshold
 SA_THRESHOLD = 5.0       # SpamAssassin required_score
-INSIDE = [ipaddress.ip_network(n) for n in (
-    "44.25.0.0/16", "44.12.9.0/24", "127.0.0.0/8", "::1/128", "2604:5000:20::/48", "::ffff:127.0.0.0/104")]
+
+def relay_networks():
+    """Postfix mynetworks: the relay hosts and loopback.  Everything else counts as outside."""
+    out = subprocess.run(["/usr/sbin/postconf", "-h", "mynetworks"], capture_output=True, text=True).stdout
+    nets = []
+    for tok in out.replace(",", " ").split():
+        try:
+            nets.append(ipaddress.ip_network(tok.strip("[]").replace("]/", "/"), strict=False))
+        except ValueError:
+            pass
+    return nets or [ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128")]
+
+INSIDE = relay_networks()
 
 def inside(ip):
     try:

@@ -11,7 +11,7 @@ Clients use the service names, never a server's own name: **smtp.hamwan.net** fo
 
 | `mail_role` | Does |
 |---|---|
-| `primary` (mail1.ziply.hamwan.net) | Receives mail for hamwan.org and hamwan.net and delivers it to the aliases and Mailman 3 lists; relays for HamWAN hosts; forwards with SRS. Local delivery settings are in its host_vars (`mail_postfix_host_settings`). |
+| `primary` (mail1.ziply.hamwan.net) | Receives mail for hamwan.org and hamwan.net and delivers it to the aliases and Mailman 3 lists; sends mail for the relay hosts and logged-in users; forwards with SRS. Local delivery settings are in its host_vars (`mail_postfix_host_settings`). |
 | `backup` (the Westin server) | Backup MX (priority 20) and backup relay.  Accepts mail for the HamWAN domains **only for recipients that exist on the primary** and passes it to the primary (`transport`).  Same filtering as the primary. |
 
 A backup MX that accepted any address would let spam bypass the primary's recipient checks and
@@ -19,6 +19,35 @@ later bounce it to forged senders.  So a backup's recipient list is read from th
 run (aliases at both domains, Mailman list addresses, and the SRS bounce pattern), and the play
 stops rather than install an empty list.  **Rerun the play on the backup after aliases or lists
 change on the primary.**
+
+## Who may send mail out
+
+| Sender | How | Filtering |
+|---|---|---|
+| Relay hosts (`mail_relay_hosts`, site list in `group_vars/mail_servers.yml`) | Port 25, no login | None; DKIM-signed for hamwan.org |
+| Anyone else, with an account | Port 587, STARTTLS required, then login | Scored by SpamAssassin |
+| Anyone else, no account | Mail only to hamwan.org and hamwan.net addresses | Full filtering |
+
+A relay host can send anywhere, unfiltered and signed as HamWAN, so the list holds only
+HamWAN-run servers that need it.  A host that is not on the list and tries to send elsewhere gets
+a permanent `554 Relay access denied`, so its sender is told at once (`reject_unauth_destination`,
+not Postfix's default `defer`).
+
+Every client address is rate limited (`mail_client_message_rate_limit` messages and
+`mail_client_recipient_rate_limit` recipients per `mail_rate_time_unit`; only loopback, which
+Mailman uses, is exempt).  Over the limit the client gets a temporary error and its mail is retried
+later, so nothing is lost, but a compromised host can only send a trickle.
+
+### Accounts
+
+Logins for port 587 are Cyrus SASL accounts in `/etc/sasldb2` on the server (none by default):
+
+    sudo saslpasswd2 -c -f /etc/sasldb2 -u hamwan.org <name>     # asks for the password
+    sudo chown root:sasl /etc/sasldb2 && sudo chmod 640 /etc/sasldb2
+    sudo sasldblistusers2 -f /etc/sasldb2                        # list
+    sudo saslpasswd2 -d -f /etc/sasldb2 -u hamwan.org <name>     # remove
+
+The user logs in as `<name>@hamwan.org`.  Mail sent this way is not DKIM-signed.
 
 ## Filtering
 
@@ -28,7 +57,7 @@ change on the primary.**
 | Sender checks | Invalid HELO, non-FQDN sender, unknown sender domain | `mail_sender_checks_enforce`, `mail_helo_required` |
 | Content (SpamAssassin) | Score and `X-Spam-*` headers; never rejects | `mail_spam_tag_subject` adds `mail_spam_subject_tag` to flagged subjects |
 
-HamWAN address space (`mail_unfiltered_networks`, 44.25.0.0/16) is never screened or scored.  Read
+Only the relay hosts (`mail_unfiltered_networks`, by default `mail_relay_hosts`) skip screening and scoring.  Read
 the weekly report (`/usr/local/sbin/mail-filter-report`) before tightening any switch.
 
 ## Values that name people
@@ -70,7 +99,8 @@ are created on the host and never leave it.
   settings this role does not manage are left alone.  A check run prints each setting that would
   change, with its current and new value.
 - **master.cf**: only the services in `mail_master_services` (postscreen on port 25, `smtpd pass`,
-  `dnsblog`, `tlsproxy`), changed with `postconf -M`.
+  `dnsblog`, `tlsproxy`) and the submission service (port 587), changed with `postconf -M` and
+  `postconf -P`.
 - Postfix is reloaded only after `postfix check` passes.
 
 ## Not managed here

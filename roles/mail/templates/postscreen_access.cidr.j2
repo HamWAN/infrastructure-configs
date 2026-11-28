@@ -1,4 +1,4 @@
-# postscreen allowlist: HamWAN address space is never screened (2026-11-27)
+# postscreen allowlist: the HamWAN relay hosts are never screened (managed by Ansible, mail role).
 {% for net in mail_unfiltered_networks %}
-{{ net }}	permit
+{{ net if '/' in net else net ~ ('/128' if ':' in net else '/32') }}	permit
 {% endfor %}

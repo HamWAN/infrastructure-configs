@@ -18,12 +18,29 @@ mail_domains:
   - hamwan.org
   - hamwan.net
 
-# Networks allowed to relay through this server (Postfix mynetworks).
-mail_mynetworks: "44.25.0.0/16 44.12.9.0/24 127.0.0.0/8 [2604:5000:20::]/48 [::ffff:127.0.0.0]/104 [::1]/128"
+# Servers allowed to send through this server without logging in.  Keep this to known HamWAN
+# servers: anything listed can send mail anywhere, unfiltered and DKIM-signed for hamwan.org.
+# Everyone else delivers only to the HamWAN domains, or logs in on port 587 (mail_submission).
+# The site list is in group_vars/mail_servers.yml.
+mail_relay_hosts: []
 
-# Networks never screened by postscreen or scored by SpamAssassin.
-mail_unfiltered_networks:
-  - 44.25.0.0/16
+# Postfix mynetworks: loopback plus the relay hosts.
+mail_loopback: "127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
+mail_mynetworks: "{{ ([mail_loopback] + mail_relay_hosts) | join(' ') }}"
+
+# Never screened by postscreen or scored by SpamAssassin: the relay hosts.
+mail_unfiltered_networks: "{{ mail_relay_hosts }}"
+
+# ---- Rate limits (per client address; loopback, which Mailman uses, is exempt) ----
+# Over the limit, the client gets a temporary error and its mail is retried later, never lost.
+mail_rate_time_unit: 3600s
+mail_client_message_rate_limit: 500
+mail_client_recipient_rate_limit: 1000
+
+# ---- Authenticated submission (port 587) ----
+# For senders not in mail_relay_hosts.  STARTTLS required, then login (Cyrus SASL, accounts in
+# /etc/sasldb2; see README "Accounts").  No accounts exist until created.
+mail_submission: true
 
 # ---- Filtering, stage 1: at connection (postscreen) ----
 # Weighted blocklists.  A client whose total reaches the threshold is listed.
@@ -63,13 +80,8 @@ mail_srs_exclude_domains: "hamwan.net,mailman.hamwan.org,{{ inventory_hostname }
 # if it is missing, and the play prints the DNS record to publish.
 mail_dkim_domain: hamwan.org
 mail_dkim_selector: "{{ inventory_hostname.split('.')[0] }}"
-# Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the networks it relays for.
-mail_opendkim_trusted:
-  - 127.0.0.1
-  - "::1"
-  - 44.25.0.0/16
-  - 44.12.9.0/24
-  - 2604:5000:20::/48
+# Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the relay hosts.
+mail_opendkim_trusted: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
 
 # ---- TLS ----
 # certbot certificate name; the certificate covers the host name and the service names (README).
@@ -89,3 +101,15 @@ mail_master_services:
   smtpd/pass: "smtpd pass - - y - - smtpd"
   dnsblog/unix: "dnsblog unix - - y - 0 dnsblog"
   tlsproxy/unix: "tlsproxy unix - - y - 0 tlsproxy"
+
+# The submission service (port 587), when mail_submission is true.  Not chrooted, so smtpd can
+# read /etc/sasldb2.
+mail_submission_service: "submission inet n - n - - smtpd"
+mail_submission_params:
+  syslog_name: postfix/submission
+  smtpd_tls_security_level: encrypt
+  smtpd_sasl_auth_enable: "yes"
+  smtpd_tls_auth_only: "yes"
+  smtpd_client_restrictions: permit_sasl_authenticated,reject
+  smtpd_relay_restrictions: permit_sasl_authenticated,reject
+  smtpd_recipient_restrictions: permit_sasl_authenticated,reject

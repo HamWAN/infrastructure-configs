@@ -1,0 +1,11 @@
+---
+# HamWAN servers allowed to send mail through the mail servers without logging in (mail role,
+# mail_relay_hosts).  Anything listed can send mail anywhere, unfiltered and DKIM-signed for
+# hamwan.org, so list only HamWAN-run servers that need it.  Anyone else uses port 587 with an
+# account.  Based on mail1's logs from 2026-07-20 to 2026-11-27.
+mail_relay_hosts:
+  - 44.25.67.57     # mail1.ziply.hamwan.net itself
+  - 44.25.64.131    # monitoring01.hamwan.net
+  - 44.25.67.58     # monitoring.ziply.hamwan.net
+  - 44.25.16.10     # srv1.westin.hamwan.net (hamwan.org web site)
+  - 44.25.128.232   # winlink-canary.msv.hamwan.net
