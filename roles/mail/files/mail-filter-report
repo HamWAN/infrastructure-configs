@@ -54,6 +54,16 @@ R_SUBJ = re.compile(R_QID + r"info: header Subject: (.*?) from \S+; from=<([^>]*
 R_FROM = re.compile(R_QID + r"from=<([^>]*)>, size=")
 R_TO = re.compile(R_QID + r"to=<([^>]*)>,(?: orig_to=<([^>]*)>,)? relay=([^,]+),.*status=(\w+)")
 R_SPAMD = re.compile(r"result: (\S) (-?[\d.]+) - (\S*) .*mid=<?([^>,\s]*)>?")
+# postsrsd rewrites the envelope sender of all mail passing through, inbound included:
+#   SRS0=<hash>=<time>=<domain>=<local>@<srs domain>
+#   SRS1=<hash>=<orig srs domain>==<hash>=<time>=<domain>=<local>@<srs domain>
+R_SRS0 = re.compile(r"^SRS0[=+-][^=]+=[^=]+=([^=]+)=(.+)@[^@]+$", re.I)
+R_SRS1 = re.compile(r"^SRS1[=+-][^=]+=[^=]+==[^=]+=[^=]+=([^=]+)=(.+)@[^@]+$", re.I)
+
+def srs_decode(addr):
+    """Return the original address for an SRS-rewritten one, else the address unchanged."""
+    m = R_SRS0.match(addr) or R_SRS1.match(addr)
+    return f"{m[2]}@{m[1]}" if m else addr
 
 def main():
     ap = argparse.ArgumentParser()
@@ -96,7 +106,8 @@ def main():
                 subj.setdefault(r[1], r[2])
         elif ident == "postfix/qmgr":
             if (r := R_FROM.match(msg)):
-                sender[r[1]] = r[2]
+                # Decoded, so it matches the original sender logged with sender-check warnings.
+                sender[r[1]] = srs_decode(r[2])
         elif ident in ("postfix/local", "postfix/smtp", "postfix/lmtp", "postfix/error"):
             if (r := R_TO.match(msg)):
                 d = r[3] or r[2]
