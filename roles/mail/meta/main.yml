@@ -1,0 +1,12 @@
+galaxy_info:
+  author: Cory NQ1E
+  namespace: hamwan
+  description: HamWAN mail server (Postfix, postscreen, SpamAssassin, SRS, DKIM); primary or backup MX
+  license: Apache-2.0
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags: [mail, postfix]
+dependencies: []

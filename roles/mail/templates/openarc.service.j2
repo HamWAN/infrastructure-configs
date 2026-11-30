@@ -1,0 +1,22 @@
+# OpenARC milter, built from source into /usr/local (managed by Ansible, mail role).
+[Unit]
+Description=OpenARC milter (ARC sealing)
+Documentation=man:openarc(8) man:openarc.conf(5)
+After=network.target nss-lookup.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/openarc -f -c /etc/openarc.conf
+ExecReload=/bin/kill -USR1 $MAINPID
+Restart=on-abnormal
+User=openarc
+Group=openarc
+RuntimeDirectory=openarc
+RuntimeDirectoryMode=0750
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
