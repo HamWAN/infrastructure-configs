@@ -81,7 +81,9 @@ mail_srs_exclude_domains: "hamwan.net,mailman.hamwan.org,{{ inventory_hostname }
 mail_dkim_domain: hamwan.org
 mail_dkim_selector: "{{ inventory_hostname.split('.')[0] }}"
 # Domains whose mail is signed.  The server's one key (kept under mail_dkim_domain) signs for all of
-# them, so publish the same record at <selector>._domainkey.<domain> for each.
+# them, so publish the same record at <selector>._domainkey.<domain> for each.  Senders at subdomains
+# (postorius@mailman.hamwan.net, root@<host>.hamwan.net) are signed as the parent domain, which
+# DMARC accepts (relaxed alignment).
 mail_dkim_sign_domains: "{{ mail_domains }}"
 
 # ---- Authentication results and ARC ----

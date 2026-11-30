@@ -53,7 +53,8 @@ R_MSGID = re.compile(R_QID + r"message-id=<?([^>\s]*)>?")
 R_SUBJ = re.compile(R_QID + r"info: header Subject: (.*?) from \S+; from=<([^>]*)> to=<([^>]*)>")
 R_FROM = re.compile(R_QID + r"from=<([^>]*)>, size=")
 R_TO = re.compile(R_QID + r"to=<([^>]*)>,(?: orig_to=<([^>]*)>,)? relay=([^,]+),.*status=(\w+)")
-R_SPAMD = re.compile(r"result: (\S) (-?[\d.]+) - (\S*) .*mid=<?([^>,\s]*)>?")
+# spamd pads the score to width 2 ("result: .  0 - ..."), so allow several spaces.
+R_SPAMD = re.compile(r"result: (\S) +(-?[\d.]+) - (\S*) .*mid=<?([^>,\s]*)>?")
 # postsrsd rewrites the envelope sender of all mail passing through, inbound included:
 #   SRS0=<hash>=<time>=<domain>=<local>@<srs domain>
 #   SRS1=<hash>=<orig srs domain>==<hash>=<time>=<domain>=<local>@<srs domain>
@@ -114,11 +115,17 @@ def main():
                 dests[r[1]].add(d + " (list)" if ident == "postfix/lmtp" else d)
         elif ident == "spamd":
             if (r := R_SPAMD.search(msg)):
-                sa[r[4]] = (r[1], float(r[2]), r[3])
+                # First result wins: that is the scan on arrival.  List copies of the same
+                # message are scanned again later, after Mailman has changed them.
+                sa.setdefault(r[4], (r[1], float(r[2]), r[3]))
 
     rows = []
+    unfinished = 0               # outside connections that started a message but never queued it
     for qid, (host, ip, ts) in clients.items():
         if inside(ip):
+            continue
+        if qid not in sender:
+            unfinished += 1
             continue
         s = sa.get(msgid.get(qid, ""), None)
         rk = rank.get(ip)
@@ -162,6 +169,7 @@ def main():
          f"  flagged by SpamAssassin (>= {SA_THRESHOLD}): {len(flag)} more",
          f"  clean:                        {len(clean)}",
          f"Outside connections from DNSBL-listed IPs (rank >= {DNSBL_THRESHOLD}): {spam_conns} of {len(ps_ips)} connecting IPs",
+         f"Started but never delivered (sender gave up or was refused mid-message): {unfinished}",
          "Refused today already (unchanged rules): " + (", ".join(f"{v} {k}" for k, v in rejects.most_common()) or "none"),
          "",
          "Gate to Phase 3: 4 consecutive weekly reports in which nothing in the first list is legitimate mail."]
