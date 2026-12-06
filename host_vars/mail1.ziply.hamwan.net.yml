@@ -2,9 +2,10 @@
 # mail1: primary HamWAN mail server (Ziply).  Role: mail (see roles/mail/README.md).
 mail_role: primary
 
-# Filtering stage.  Change these only after the weekly reports show no legitimate mail caught.
-mail_dnsbl_action: ignore
-mail_sender_checks_enforce: false
+# Filtering stage.  Blocklist and sender checks refuse since 2026-12-06, after the observe-only
+# reports showed no legitimate mail caught; the weekly report lists every refusal.
+mail_dnsbl_action: enforce
+mail_sender_checks_enforce: true
 mail_helo_required: false
 mail_spam_tag_subject: false
 

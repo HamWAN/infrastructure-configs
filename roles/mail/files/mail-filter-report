@@ -1,10 +1,12 @@
 #!/usr/bin/python3 -I
 """Weekly mail filter report for a HamWAN mail server (managed by Ansible, mail role).
 
-Lists every message the server accepted in the period from anything other than
-its relay hosts (Postfix mynetworks), with what the filters did or would have
-done: DNSBL rank from postscreen, sender check results, and the SpamAssassin
-score. It only reads the journal.
+Lists every message the server refused or accepted in the period from anything
+other than its relay hosts (Postfix mynetworks), with what the filters did or
+would have done: DNSBL rank from postscreen, sender check results, and the
+SpamAssassin score.  Reads the current Postfix settings to tell whether the
+blocklist and sender checks refuse mail (enforce) or only log (observe).  It
+only reads the journal.
 
   mail-filter-report [--days 7] [--mail ADDR[,ADDR]]   (no --mail = print)
 """
@@ -13,9 +15,16 @@ import argparse, ipaddress, re, subprocess, sys, collections, datetime, email.ut
 DNSBL_THRESHOLD = 3      # postscreen_dnsbl_threshold
 SA_THRESHOLD = 5.0       # SpamAssassin required_score
 
+def postconf(name):
+    return subprocess.run(["/usr/sbin/postconf", "-h", name], capture_output=True, text=True).stdout.strip()
+
+# enforce: postscreen refuses listed clients; sender checks refuse unless wrapped in warn_if_reject.
+ENFORCE_DNSBL = postconf("postscreen_dnsbl_action") == "enforce"
+ENFORCE_SENDER = "warn_if_reject" not in postconf("smtpd_recipient_restrictions")
+
 def relay_networks():
     """Postfix mynetworks: the relay hosts and loopback.  Everything else counts as outside."""
-    out = subprocess.run(["/usr/sbin/postconf", "-h", "mynetworks"], capture_output=True, text=True).stdout
+    out = postconf("mynetworks")
     nets = []
     for tok in out.replace(",", " ").split():
         try:
@@ -48,6 +57,10 @@ R_PSCONN = re.compile(r"CONNECT from \[([0-9a-fA-F.:]+)\]")
 R_CLIENT = re.compile(r"^([0-9A-Za-z]{6,}): client=(\S+?)\[([0-9a-fA-F.:]+)\]")
 R_WARN = re.compile(r"NOQUEUE: reject_warning: RCPT from (\S+?)\[([0-9a-fA-F.:]+)\]: \d{3} [0-9.]+ (.*?); from=<([^>]*)> to=<([^>]*)>")
 R_REJ = re.compile(r"NOQUEUE: reject: RCPT from (\S+?)\[([0-9a-fA-F.:]+)\]: \d{3} [0-9.]+ (.*?); from=<([^>]*)> to=<([^>]*)>")
+# postscreen separates from= and to= with a comma; smtpd does not.
+R_PSREJ = re.compile(r"NOQUEUE: reject: RCPT from \[([0-9a-fA-F.:]+)\]:\d+: \d{3} [0-9.]+ (.*?); from=<([^>]*)>, to=<([^>]*)>")
+# Refusals that are not filtering: relaying, unknown recipients.  Counted, not listed.
+NOT_FILTER = ("Relay access denied", "User unknown", "Access denied")
 R_QID = r"^([0-9A-Za-z]{6,}): "
 R_MSGID = re.compile(R_QID + r"message-id=<?([^>\s]*)>?")
 R_SUBJ = re.compile(R_QID + r"info: header Subject: (.*?) from \S+; from=<([^>]*)> to=<([^>]*)>")
@@ -66,6 +79,14 @@ def srs_decode(addr):
     m = R_SRS0.match(addr) or R_SRS1.match(addr)
     return f"{m[2]}@{m[1]}" if m else addr
 
+def note_refused(refused, ts, host, ip, reason, frm, to):
+    """One entry per client and sender: a refused message is usually tried again, to several recipients."""
+    frm = srs_decode(frm)
+    e = refused.setdefault((ip, frm), dict(ts=ts[:16].replace("T", " "), host=host, ip=ip, sender=frm or "<>",
+                                            reason=reason.split(":")[-1].strip(), to=set(), n=0))
+    e["to"].add(to)
+    e["n"] += 1
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=7)
@@ -78,6 +99,7 @@ def main():
     clients = {}                 # qid -> (host, ip, ts)
     warns = []                   # (ts, host, ip, reason, from, to)
     rejects = collections.Counter()
+    refused = collections.OrderedDict()   # (ip, sender) -> dict: first ts, reason, recipients, count
     msgid, subj, sender = {}, {}, {}
     dests = collections.defaultdict(set)
     sa = {}                      # message-id -> (flag, score, tests)
@@ -93,13 +115,18 @@ def main():
                 pregreet.add(r[1])
             elif (r := R_PSCONN.search(msg)) and not inside(r[1]):
                 ps_ips.add(r[1])
+            elif (r := R_PSREJ.search(msg)):
+                note_refused(refused, ts, "?", r[1], r[2], r[3], r[4])
         elif ident in ("postfix/smtpd", "postfix/submission/smtpd"):
             if (r := R_CLIENT.match(msg)):
                 clients[r[1]] = (r[2], r[3], ts)
             elif (r := R_WARN.search(msg)) and not inside(r[2]):
                 warns.append((ts, r[1], r[2], r[3], r[4], r[5]))
             elif (r := R_REJ.search(msg)) and not inside(r[2]):
-                rejects[r[3].split(":")[-1].strip()[:60]] += 1
+                if any(x in r[3] for x in NOT_FILTER):
+                    rejects[r[3].split(":")[-1].strip()[:60]] += 1
+                else:
+                    note_refused(refused, ts, r[1], r[2], r[3], r[4], r[5])
         elif ident == "postfix/cleanup":
             if (r := R_MSGID.match(msg)):
                 msgid[r[1]] = r[2]
@@ -148,6 +175,21 @@ def main():
     clean = [r for r in rows if not r["refuse"] and not r["flagged"]]
     spam_conns = len([ip for ip in ps_ips if rank.get(ip, -99) >= DNSBL_THRESHOLD])
 
+    for e in refused.values():
+        if (rk := rank.get(e["ip"])) is not None:
+            e["reason"] += f" (rank {rk})"
+
+    def refused_block(items):
+        out = [f"\n== Refused ({len(items)} senders) ==",
+               "Refused at connection (blocklist) or by a sender check; the sending server told its sender.",
+               "If any of these is legitimate, reply to say so."]
+        for e in items:
+            out.append(f"\n{e['ts']}  {e['host']} [{e['ip']}]" + (f"  x{e['n']}" if e["n"] > 1 else ""))
+            out.append(f"  From:    {e['sender']}")
+            out.append(f"  To:      {', '.join(sorted(e['to']))[:200]}")
+            out.append(f"  Reason:  {e['reason'][:150]}")
+        return out
+
     def block(title, items, note):
         out = [f"\n== {title} ({len(items)}) ==", note]
         for r in items:
@@ -162,19 +204,23 @@ def main():
 
     end = datetime.date.today()
     start = end - datetime.timedelta(days=a.days)
-    L = [f"mail1 filter report, {start} to {end} (observe mode: nothing was refused, held or changed)",
+    mode = ", ".join([f"blocklist {'ENFORCED' if ENFORCE_DNSBL else 'observe only'}",
+                      f"sender checks {'ENFORCED' if ENFORCE_SENDER else 'observe only'}"])
+    refused_items = list(refused.values())
+    L = [f"mail1 filter report, {start} to {end} ({mode}; SpamAssassin never refuses)",
          "",
+         f"Refused from outside HamWAN: {sum(e['n'] for e in refused_items)} recipients, "
+         f"{len(refused_items)} senders   <- check these for legitimate mail",
          f"Messages accepted from outside HamWAN: {len(rows)}",
-         f"  would be refused in Phase 3:  {len(would)}   <- check these for legitimate mail",
+         f"  would be refused if enforced: {len(would)}" + ("   <- check these too" if would else ""),
          f"  flagged by SpamAssassin (>= {SA_THRESHOLD}): {len(flag)} more",
          f"  clean:                        {len(clean)}",
          f"Outside connections from DNSBL-listed IPs (rank >= {DNSBL_THRESHOLD}): {spam_conns} of {len(ps_ips)} connecting IPs",
          f"Started but never delivered (sender gave up or was refused mid-message): {unfinished}",
-         "Refused today already (unchanged rules): " + (", ".join(f"{v} {k}" for k, v in rejects.most_common()) or "none"),
-         "",
-         "Gate to Phase 3: 4 consecutive weekly reports in which nothing in the first list is legitimate mail."]
-    L += block("Would be refused in Phase 3", would,
-               "DNSBL-listed sender or failed sender check. If any of these is legitimate, reply to say so.")
+         "Other refusals (relaying, unknown recipients): " + (", ".join(f"{v} {k}" for k, v in rejects.most_common()) or "none")]
+    L += refused_block(refused_items)
+    L += block("Accepted, would be refused if enforced", would,
+               "Listed client, failed sender check or pregreet, on a check that only logs. If any is legitimate, say so.")
     L += block("Flagged by SpamAssassin only", flag, "Would get a [SPAM?] subject tag in Phase 4; still delivered.")
     L += block("Clean", clean, "Accepted, not listed, score below threshold.")
     text = "\n".join(L) + "\n"
@@ -183,7 +229,7 @@ def main():
         sys.stdout.write(text)
         return
     msg = (f"From: mail1 filter report <postmaster@hamwan.org>\nTo: {a.mail}\n"
-           f"Subject: mail1 filter report {start} to {end}: {len(would)} would be refused\n"
+           f"Subject: mail1 filter report {start} to {end}: {len(refused_items)} senders refused, {len(would)} logged only\n"
            f"Date: {email.utils.formatdate(localtime=True)}\n"
            "Content-Type: text/plain; charset=utf-8\nAuto-Submitted: auto-generated\n\n" + text)
     subprocess.run(["/usr/sbin/sendmail", "-t", "-f", "postmaster@hamwan.org"], input=msg.encode(), check=True)
