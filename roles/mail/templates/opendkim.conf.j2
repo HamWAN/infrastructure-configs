@@ -1,0 +1,26 @@
+# {{ inventory_hostname }}: DKIM signing for {{ mail_dkim_sign_domains | join(', ') }} (managed by Ansible, mail role).
+{% if mail_auth_results %}
+# Signs mail from InternalHosts; verifies mail from elsewhere and records the result in an
+# Authentication-Results header (never rejects).  Removes forged results claiming our authserv-id.
+{% else %}
+# Sign only: inbound mail is not verified or modified here (SpamAssassin checks DKIM).
+{% endif %}
+Syslog			yes
+SyslogSuccess		yes
+Mode			{{ 'sv' if mail_auth_results else 's' }}
+{% if mail_auth_results %}
+AuthservID		{{ mail_authserv_id }}
+RemoveARFrom		{{ mail_authserv_id }}
+AlwaysAddARHeader	yes
+{% endif %}
+Canonicalization	relaxed/simple
+OversignHeaders		From
+UserID			opendkim
+UMask			007
+Socket			inet:8891@localhost
+PidFile			/run/opendkim/opendkim.pid
+TrustAnchorFile		/usr/share/dns/root.key
+KeyTable		/etc/opendkim/key.table
+SigningTable		refile:/etc/opendkim/signing.table
+InternalHosts		/etc/opendkim/trusted.hosts
+ExternalIgnoreList	/etc/opendkim/trusted.hosts

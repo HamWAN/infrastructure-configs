@@ -1,0 +1,142 @@
+---
+# Defaults for the mail role (lowest precedence: group_vars, host_vars or -e override them).
+# See README.md for the design.  Host-specific values for mail1 are in
+# host_vars/mail1.ziply.hamwan.net.yml.
+
+# primary: receives and delivers mail for the HamWAN domains (aliases, Mailman), relays for HamWAN.
+# backup:  backup MX and backup relay.  Accepts mail for the HamWAN domains only for recipients
+#          that exist on the primary, and passes it on to the primary.
+mail_role: primary
+
+# Required for a backup: the primary's inventory name.  Its aliases and Mailman lists are read to
+# build the backup's list of valid recipients, and mail for the HamWAN domains is passed to it.
+mail_primary_host: mail1.ziply.hamwan.net
+
+# The HamWAN mail domains.  The primary delivers them locally (mydestination in its host_vars);
+# a backup relays them to the primary.
+mail_domains:
+  - hamwan.org
+  - hamwan.net
+
+# Servers allowed to send through this server without logging in.  Keep this to known HamWAN
+# servers: anything listed can send mail anywhere, unfiltered and DKIM-signed for hamwan.org.
+# Everyone else delivers only to the HamWAN domains, or logs in on port 587 (mail_submission).
+# The site list is in group_vars/mail_servers.yml.
+mail_relay_hosts: []
+
+# Postfix mynetworks: loopback plus the relay hosts.
+mail_loopback: "127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
+mail_mynetworks: "{{ ([mail_loopback] + mail_relay_hosts) | join(' ') }}"
+
+# Never screened by postscreen or scored by SpamAssassin: the relay hosts.
+mail_unfiltered_networks: "{{ mail_relay_hosts }}"
+
+# ---- Rate limits (per client address; loopback, which Mailman uses, is exempt) ----
+# Over the limit, the client gets a temporary error and its mail is retried later, never lost.
+mail_rate_time_unit: 3600s
+mail_client_message_rate_limit: 500
+mail_client_recipient_rate_limit: 1000
+
+# ---- Authenticated submission (port 587) ----
+# For senders not in mail_relay_hosts.  STARTTLS required, then login (Cyrus SASL, accounts in
+# /etc/sasldb2; see README "Accounts").  No accounts exist until created.
+mail_submission: true
+
+# ---- Filtering, stage 1: at connection (postscreen) ----
+# Weighted blocklists.  A client whose total reaches the threshold is listed.
+mail_dnsbl_sites: "zen.spamhaus.org=127.0.0.[2..11]*3, bl.mailspike.net=127.0.0.2*2, list.dnswl.org=127.0.[0..255].[0..3]*-2"
+mail_dnsbl_threshold: 3
+# ignore = log only.  enforce = refuse listed clients.
+mail_dnsbl_action: ignore
+# Sender checks.  false = only log what would be refused (warn_if_reject).
+mail_sender_checks_enforce: false
+mail_sender_checks:
+  - reject_invalid_helo_hostname
+  - reject_non_fqdn_sender
+  - reject_unknown_sender_domain
+mail_helo_required: false
+
+# ---- Filtering, stage 2: content (SpamAssassin via spamass-milter) ----
+mail_spam_required_score: "5.0"
+mail_spam_use_razor: true
+mail_spam_use_pyzor: true
+# false = add X-Spam headers only (spamass-milter -m).  true = also prefix the subject of flagged
+# mail with mail_spam_subject_tag.  Content scores never cause a rejection.
+mail_spam_tag_subject: false
+mail_spam_subject_tag: "*****SPAM*****"
+
+# Site-private SpamAssassin allowlist lines (for example "whitelist_from someone@example.org").
+# They name people, so they are not kept in this public repository: pass them with
+# -e @<private vars file>.  While this is undefined, local.cf is left as it is on the host.
+# mail_spamassassin_allowlist: []
+
+# ---- Forwarding ----
+# SRS rewrites the envelope sender of mail forwarded by aliases.  Only the primary forwards.
+mail_srs_enabled: "{{ mail_role == 'primary' }}"
+mail_srs_domain: hamwan.org
+mail_srs_exclude_domains: "hamwan.net,mailman.hamwan.org,{{ inventory_hostname }},ziply.hamwan.net"
+
+# DKIM signing for hamwan.org.  Each server has its own selector.  The key is generated on the host
+# if it is missing, and the play prints the DNS record to publish.
+mail_dkim_domain: hamwan.org
+mail_dkim_selector: "{{ inventory_hostname.split('.')[0] }}"
+# Domains whose mail is signed.  The server's one key (kept under mail_dkim_domain) signs for all of
+# them, so publish the same record at <selector>._domainkey.<domain> for each.  Senders at subdomains
+# (postorius@mailman.hamwan.net, root@<host>.hamwan.net) are signed as the parent domain, which
+# DMARC accepts (relaxed alignment).
+mail_dkim_sign_domains: "{{ mail_domains }}"
+
+# ---- Authentication results and ARC ----
+# Verify DKIM (OpenDKIM), SPF and DMARC (OpenDMARC) on mail from outside and record the results in
+# an Authentication-Results header.  Observe only: nothing is rejected.  Forged results that claim
+# this server's authserv-id are removed first.
+mail_auth_results: true
+mail_authserv_id: "{{ inventory_hostname }}"
+# ARC-seal mail from outside as it arrives (OpenARC), so forwarded mail carries a verifiable record
+# of the checks above.  OpenARC is not packaged for Debian 13: build it with files/build-openarc.sh
+# and pass the tarball as mail_openarc_tarball (see README, "ARC").  Mailing list mail is also
+# sealed by Mailman itself, which the role does not manage.
+mail_arc: true
+mail_arc_domain: hamwan.org
+mail_arc_selector: "{{ mail_dkim_selector }}-arc"
+# Connections OpenARC leaves alone: this server (Mailman re-injecting list mail, which Mailman seals)
+# and the relay hosts (mail they send is signed, not forwarded).
+mail_arc_skip: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
+# The OpenARC release this server should run.  When the installed binary reports another version
+# (or is missing), the play stops unless mail_openarc_tarball points at a build of this version,
+# which it then installs.  Watch https://github.com/flowerysong/OpenARC/releases: no Debian updates.
+mail_openarc_version: "1.3.3"
+# mail_openarc_tarball: /path/to/openarc-1.3.3-debian13-amd64.tar.gz
+# Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the relay hosts.
+mail_opendkim_trusted: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
+
+# ---- TLS ----
+# certbot certificate name; the certificate covers the host name and the service names (README).
+mail_tls_cert_name: "{{ inventory_hostname }}"
+
+# ---- Weekly filter report ----
+# Recipients name people, so they are not kept here: pass them with -e @<private vars file>.
+# While this is undefined, the cron file is left as it is on the host.
+# mail_report_recipients: []
+
+# Extra main.cf settings for this host (for example the primary's Mailman and alias delivery).
+mail_postfix_host_settings: {}
+
+# master.cf services this role manages: postscreen answers port 25 and hands clients to smtpd.
+mail_master_services:
+  smtp/inet: "smtp inet n - y - 1 postscreen"
+  smtpd/pass: "smtpd pass - - y - - smtpd"
+  dnsblog/unix: "dnsblog unix - - y - 0 dnsblog"
+  tlsproxy/unix: "tlsproxy unix - - y - 0 tlsproxy"
+
+# The submission service (port 587), when mail_submission is true.  Not chrooted, so smtpd can
+# read /etc/sasldb2.
+mail_submission_service: "submission inet n - n - - smtpd"
+mail_submission_params:
+  syslog_name: postfix/submission
+  smtpd_tls_security_level: encrypt
+  smtpd_sasl_auth_enable: "yes"
+  smtpd_tls_auth_only: "yes"
+  smtpd_client_restrictions: permit_sasl_authenticated,reject
+  smtpd_relay_restrictions: permit_sasl_authenticated,reject
+  smtpd_recipient_restrictions: permit_sasl_authenticated,reject

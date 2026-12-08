@@ -1,0 +1,25 @@
+---
+# mail1: primary HamWAN mail server (Ziply).  Role: mail (see roles/mail/README.md).
+mail_role: primary
+
+# Filtering stage.  Blocklist and sender checks refuse since 2026-12-06, after the observe-only
+# reports showed no legitimate mail caught; the weekly report lists every refusal.
+mail_dnsbl_action: enforce
+mail_sender_checks_enforce: true
+mail_helo_required: false
+mail_spam_tag_subject: false
+
+# Local delivery: aliases and the Mailman 3 lists.
+mail_postfix_host_settings:
+  mydestination: hamwan.net, hamwan.org, mailman.hamwan.org, mail1.ziply.hamwan.net, localhost.ziply.hamwan.net, localhost.hamwan.net, localhost
+  alias_maps: hash:/etc/aliases
+  alias_database: hash:/etc/aliases
+  local_recipient_maps: hash:/etc/aliases, hash:/var/lib/mailman3/data/postfix_lmtp
+  transport_maps: hash:/var/lib/mailman3/data/postfix_lmtp
+  relay_domains: hash:/var/lib/mailman3/data/postfix_domains
+  recipient_delimiter: "+"
+
+# DKIM selector currently published for mail1.
+mail_dkim_selector: mail1-20261127
+# ARC selector published for mail1 (the same key also seals list mail in Mailman).
+mail_arc_selector: mail1-arc-20261127
