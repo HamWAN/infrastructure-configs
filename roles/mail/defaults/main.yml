@@ -102,8 +102,11 @@ mail_arc_selector: "{{ mail_dkim_selector }}-arc"
 # Connections OpenARC leaves alone: this server (Mailman re-injecting list mail, which Mailman seals)
 # and the relay hosts (mail they send is signed, not forwarded).
 mail_arc_skip: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
-# Controller path of the OpenARC build tarball; only needed when /usr/local/sbin/openarc is missing.
-# mail_openarc_tarball: /path/to/openarc-1.3.2-debian13-amd64.tar.gz
+# The OpenARC release this server should run.  When the installed binary reports another version
+# (or is missing), the play stops unless mail_openarc_tarball points at a build of this version,
+# which it then installs.  Watch https://github.com/flowerysong/OpenARC/releases: no Debian updates.
+mail_openarc_version: "1.3.3"
+# mail_openarc_tarball: /path/to/openarc-1.3.3-debian13-amd64.tar.gz
 # Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the relay hosts.
 mail_opendkim_trusted: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
 

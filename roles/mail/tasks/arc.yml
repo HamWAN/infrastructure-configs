@@ -41,13 +41,19 @@
 
 # ---- OpenARC (built from source; see README "ARC") ----
 
-- name: Look for the OpenARC binary
-  ansible.builtin.stat:
-    path: /usr/local/sbin/openarc
+- name: Read the installed OpenARC version
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    /usr/local/sbin/openarc -V 2>&1 | sed -n 's/^openarc: OpenARC Filter v//p' | head -1
+  args:
+    executable: /bin/bash
   register: mail_openarc_bin
+  changed_when: false
+  failed_when: false
+  check_mode: false
   when: mail_arc | bool
 
-- name: Install OpenARC from the build tarball
+- name: Install or upgrade OpenARC from the build tarball
   ansible.builtin.unarchive:
     src: "{{ mail_openarc_tarball }}"
     dest: /
@@ -55,10 +61,11 @@
     group: root
   when:
     - mail_arc | bool
-    - not mail_openarc_bin.stat.exists
+    - mail_openarc_bin.stdout != mail_openarc_version
     - mail_openarc_tarball is defined
   become: true
   register: mail_openarc_installed
+  notify: Restart openarc
 
 # A task, not a handler: openarc is started later in this play, before handlers run, and needs
 # libopenarc.so found by the dynamic linker.
@@ -68,12 +75,13 @@
   changed_when: true
   become: true
 
-- name: Stop if OpenARC is not installed
+- name: Stop if OpenARC is missing or not the wanted version
   ansible.builtin.assert:
-    that: mail_openarc_bin.stat.exists or mail_openarc_installed is changed or ansible_check_mode
+    that: mail_openarc_bin.stdout == mail_openarc_version or mail_openarc_installed is changed or ansible_check_mode
     fail_msg: >-
-      /usr/local/sbin/openarc is missing.  Build it with roles/mail/files/build-openarc.sh and
-      pass the tarball with -e mail_openarc_tarball=<path> (see README, "ARC").
+      /usr/local/sbin/openarc is {{ ('version ' ~ mail_openarc_bin.stdout) if mail_openarc_bin.stdout else 'missing' }},
+      wanted {{ mail_openarc_version }}.  Build it with roles/mail/files/build-openarc.sh and pass
+      the tarball with -e mail_openarc_tarball=<path> (see README, "ARC").
   when: mail_arc | bool
 
 - name: Create the openarc user

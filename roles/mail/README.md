@@ -122,10 +122,11 @@ section in `/etc/mailman3/mailman.cfg`, not managed here).
 
 OpenARC is not packaged for Debian 13, so it is built from source (the maintained fork,
 [flowerysong/OpenARC](https://github.com/flowerysong/OpenARC)) with `files/build-openarc.sh` in a
-Debian 13 container; the script's header has the commands.  Pass the tarball once with
-`-e mail_openarc_tarball=<path>`; later runs leave the installed binary alone.  To upgrade, build the
-new version and remove `/usr/local/sbin/openarc` before the run.  Security updates for OpenARC are
-not automatic: watch its releases.
+Debian 13 container; the script's header has the commands.  `mail_openarc_version` names the
+release the server should run.  When the installed binary is missing or reports another version,
+the play stops unless `-e mail_openarc_tarball=<path>` gives a build of that version; it then
+installs it and restarts OpenARC.  To upgrade, raise `mail_openarc_version`, build, and run with the
+tarball.  Security updates for OpenARC are not automatic: watch its releases.
 
 The ARC key (`mail_arc_selector`) is generated on the host if missing, and the play prints its DNS
 record.
