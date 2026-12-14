@@ -75,4 +75,4 @@
 - name: Show the lists that were switched
   ansible.builtin.debug:
     msg: "{{ mail_mailman_pipeline.stdout_lines | select('match', '^change ') | list }}"
-  when: mail_mailman_pipeline is changed
+  when: mail_mailman_pipeline.stdout_lines | default([]) | select('match', '^change ') | list | length > 0
