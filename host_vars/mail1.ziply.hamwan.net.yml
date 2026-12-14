@@ -23,3 +23,7 @@ mail_postfix_host_settings:
 mail_dkim_selector: mail1-20261127
 # ARC selector published for mail1 (the same key also seals list mail in Mailman).
 mail_arc_selector: mail1-arc-20261127
+
+# Mailman: add X-Original-From to list posts, whose From: is rewritten to the list address
+# (2026-12-13, after list members asked to see the real author again).
+mail_mailman_original_from: true

@@ -131,9 +131,51 @@ tarball.  Security updates for OpenARC are not automatic: watch its releases.
 The ARC key (`mail_arc_selector`) is generated on the host if missing, and the play prints its DNS
 record.
 
+## Mailman: X-Original-From
+
+Every HamWAN list rewrites From: on posts to the list address (Mailman's DMARC mitigation
+`munge_from`, applied to all posts).  Without it, posts from senders whose domains publish a DMARC
+policy fail DMARC at the receiving end and are junked or refused, because the list changes the
+subject and body and so breaks the sender's DKIM signature.  A post from Jane arrives as:
+
+    From: Jane Smith via Netops <netops@hamwan.org>
+    Cc: Jane Smith <jane@example.com>
+    X-Original-From: Jane Smith <jane@example.com>
+
+Some mail clients show the name from their address book instead of the name in From:, so a
+member who has the list address saved as a contact sees the contact's name on every post.  The
+author is still in Cc:, and `X-Original-From:` carries the poster's own From: unchanged, for
+clients and filters that can show or sort by it.
+
+How it is done (`mail_mailman_original_from`, primary only):
+
+- `files/hamwan_mailman/` is a Mailman plugin, installed into Python's site-packages and enabled
+  by a marked block in `/etc/mailman3/mailman.cfg` (`[plugin.hamwan_mailman]`).
+- It adds the handler `hamwan-original-from` and the pipeline `hamwan-posting-pipeline`: Mailman's
+  built-in posting pipeline with that handler just before `dmarc`.  The handler list is read from
+  Mailman's own pipeline at start-up, so a Mailman upgrade that changes the built-in pipeline is
+  picked up.
+- Every list's `posting_pipeline` is set to `hamwan-posting-pipeline`.  **A list created later
+  uses Mailman's default pipeline until the play runs again** (or run
+  `runuser -u list -- mailman shell -l '^.*$' -r hamwan_mailman.tools.pipeline apply` from `/tmp`).
+- The handler removes any `X-Original-From:` that arrives with a post before adding its own, so
+  the header cannot be forged through the list.  It adds nothing when From: is not rewritten
+  (anonymous lists, or mitigation off).
+- Archives are written before this step and keep the poster's From:, so they are unchanged.
+
+Check what Mailman has loaded and which lists use the pipeline (as root, from `/tmp`):
+
+    runuser -u list -- mailman shell -r hamwan_mailman.tools.loaded
+    runuser -u list -- mailman shell -l '^.*$' -r hamwan_mailman.tools.pipeline check
+
+To undo: set each list back with `mailman shell` (`mlist.posting_pipeline =
+'default-posting-pipeline'`), then remove the block from `mailman.cfg` and restart `mailman3`.
+Pointing a list at a pipeline Mailman has not loaded stops its posts, so always switch the lists
+back before removing the plugin.
+
 ## Not managed here
 
-Mailman 3, nginx, the aliases themselves (`/etc/aliases`, edited by hand on the primary), certbot
+Mailman 3 (apart from the plugin above), nginx, the aliases themselves (`/etc/aliases`, edited by hand on the primary), certbot
 certificate issuance and DNS records.
 
 ## Variables

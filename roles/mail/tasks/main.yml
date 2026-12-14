@@ -384,6 +384,12 @@
   ansible.builtin.include_tasks: arc.yml
   when: mail_auth_results | bool or mail_arc | bool
 
+# ---- Mailman: X-Original-From on list posts (primary only) ----
+
+- name: Mailman X-Original-From plugin
+  ansible.builtin.include_tasks: mailman.yml
+  when: mail_role == 'primary' and mail_mailman_original_from | bool
+
 # ---- Weekly filter report ----
 
 - name: Install the weekly filter report script

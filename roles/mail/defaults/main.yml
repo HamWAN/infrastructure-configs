@@ -107,6 +107,13 @@ mail_arc_skip: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
 # which it then installs.  Watch https://github.com/flowerysong/OpenARC/releases: no Debian updates.
 mail_openarc_version: "1.3.3"
 # mail_openarc_tarball: /path/to/openarc-1.3.3-debian13-amd64.tar.gz
+# ---- Mailman ----
+# Primary only.  Install the hamwan_mailman plugin and point every list at its posting pipeline,
+# which adds X-Original-From (the poster's own From:) to posts whose From: Mailman rewrites to the
+# list address.  Needs Mailman 3 installed; the role does not manage Mailman otherwise.  See README,
+# "Mailman: X-Original-From".
+mail_mailman_original_from: false
+
 # Hosts whose mail is signed (OpenDKIM InternalHosts): this server and the relay hosts.
 mail_opendkim_trusted: "{{ ['127.0.0.1', '::1'] + mail_relay_hosts }}"
 
