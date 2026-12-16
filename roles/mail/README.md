@@ -25,11 +25,15 @@ change on the primary.**
 | Sender | How | Filtering |
 |---|---|---|
 | Relay hosts (`mail_relay_hosts`, site list in `group_vars/mail_servers.yml`) | Port 25, no login | None; DKIM-signed for hamwan.org |
+| Relay networks (`mail_relay_networks`: 44.25.0.0/16) | Port 25, no login | Scored by SpamAssassin (headers only); skips postscreen and the sender checks; not DKIM-signed |
 | Anyone else, with an account | Port 587, STARTTLS required, then login | Scored by SpamAssassin |
 | Anyone else, no account | Mail only to hamwan.org and hamwan.net addresses | Full filtering |
 
 A relay host can send anywhere, unfiltered and signed as HamWAN, so the list holds only
-HamWAN-run servers that need it.  A host that is not on the list and tries to send elsewhere gets
+HamWAN-run servers that need it.  Any other address in a relay network can also send anywhere, but
+its mail is not signed, so a member's machine cannot send mail that carries HamWAN's signature.
+**A compromised machine in a relay network can send spam through this server**, held back only by
+the rate limits below.  A host in neither list that tries to send elsewhere gets
 a permanent `554 Relay access denied`, so its sender is told at once (`reject_unauth_destination`,
 not Postfix's default `defer`).
 

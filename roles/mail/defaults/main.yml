@@ -18,15 +18,21 @@ mail_domains:
   - hamwan.org
   - hamwan.net
 
-# Servers allowed to send through this server without logging in.  Keep this to known HamWAN
-# servers: anything listed can send mail anywhere, unfiltered and DKIM-signed for hamwan.org.
-# Everyone else delivers only to the HamWAN domains, or logs in on port 587 (mail_submission).
+# Servers allowed to send through this server without logging in, with full trust.  Keep this to
+# known HamWAN servers: anything listed can send mail anywhere, unfiltered and DKIM-signed for
+# hamwan.org.
 # The site list is in group_vars/mail_servers.yml.
 mail_relay_hosts: []
 
-# Postfix mynetworks: loopback plus the relay hosts.
+# Networks whose addresses may also relay anywhere without logging in, but without that trust: their
+# mail is scored by SpamAssassin (headers only) and is not DKIM-signed.  Being in mynetworks, they
+# do skip postscreen and the sender checks.  The rate limits below apply to each address.
+# Everyone else delivers only to the HamWAN domains, or logs in on port 587 (mail_submission).
+mail_relay_networks: []
+
+# Postfix mynetworks: loopback, the relay hosts and the relay networks.
 mail_loopback: "127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
-mail_mynetworks: "{{ ([mail_loopback] + mail_relay_hosts) | join(' ') }}"
+mail_mynetworks: "{{ ([mail_loopback] + mail_relay_hosts + mail_relay_networks) | join(' ') }}"
 
 # Never screened by postscreen or scored by SpamAssassin: the relay hosts.
 mail_unfiltered_networks: "{{ mail_relay_hosts }}"
@@ -38,8 +44,8 @@ mail_client_message_rate_limit: 500
 mail_client_recipient_rate_limit: 1000
 
 # ---- Authenticated submission (port 587) ----
-# For senders not in mail_relay_hosts.  STARTTLS required, then login (Cyrus SASL, accounts in
-# /etc/sasldb2; see README "Accounts").  No accounts exist until created.
+# For senders not in mail_relay_hosts or mail_relay_networks.  STARTTLS required, then login (Cyrus
+# SASL, accounts in /etc/sasldb2; see README "Accounts").  No accounts exist until created.
 mail_submission: true
 
 # ---- Filtering, stage 1: at connection (postscreen) ----
