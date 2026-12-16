@@ -1,0 +1,191 @@
+---
+# Authentication results (OpenDMARC; OpenDKIM's verify side is in opendkim.conf) and ARC sealing
+# (OpenARC).  Included from main.yml when mail_auth_results or mail_arc is true.
+
+# ---- OpenDMARC: SPF and DMARC results, observe only ----
+
+- name: Create the OpenDMARC configuration directory
+  ansible.builtin.file:
+    path: /etc/opendmarc
+    state: directory
+    mode: "0755"
+  when: mail_auth_results | bool
+  become: true
+
+- name: Configure OpenDMARC
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: opendmarc.conf.j2, dest: /etc/opendmarc.conf }
+    - { src: host_list.j2, dest: /etc/opendmarc/ignore.hosts }
+  loop_control:
+    label: "{{ item.dest }}"
+  vars:
+    host_list: "{{ mail_opendkim_trusted }}"
+    host_list_purpose: "Hosts OpenDMARC does not check: this server and the relay hosts"
+  when: mail_auth_results | bool
+  become: true
+  notify: Restart opendmarc
+
+- name: Keep OpenDMARC running
+  ansible.builtin.service:
+    name: opendmarc
+    enabled: true
+    state: started
+  when:
+    - mail_auth_results | bool
+    - not ansible_check_mode
+  become: true
+
+# ---- OpenARC (built from source; see README "ARC") ----
+
+- name: Read the installed OpenARC version
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    /usr/local/sbin/openarc -V 2>&1 | sed -n 's/^openarc: OpenARC Filter v//p' | head -1
+  args:
+    executable: /bin/bash
+  register: mail_openarc_bin
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: mail_arc | bool
+
+- name: Install or upgrade OpenARC from the build tarball
+  ansible.builtin.unarchive:
+    src: "{{ mail_openarc_tarball }}"
+    dest: /
+    owner: root
+    group: root
+  when:
+    - mail_arc | bool
+    - mail_openarc_bin.stdout != mail_openarc_version
+    - mail_openarc_tarball is defined
+  become: true
+  register: mail_openarc_installed
+  notify: Restart openarc
+
+# A task, not a handler: openarc is started later in this play, before handlers run, and needs
+# libopenarc.so found by the dynamic linker.
+- name: Refresh the shared library cache after installing OpenARC  # noqa: no-handler
+  ansible.builtin.command: ldconfig
+  when: mail_openarc_installed is changed
+  changed_when: true
+  become: true
+
+- name: Stop if OpenARC is missing or not the wanted version
+  ansible.builtin.assert:
+    that: mail_openarc_bin.stdout == mail_openarc_version or mail_openarc_installed is changed or ansible_check_mode
+    fail_msg: >-
+      /usr/local/sbin/openarc is {{ ('version ' ~ mail_openarc_bin.stdout) if mail_openarc_bin.stdout else 'missing' }},
+      wanted {{ mail_openarc_version }}.  Build it with roles/mail/files/build-openarc.sh and pass
+      the tarball with -e mail_openarc_tarball=<path> (see README, "ARC").
+  when: mail_arc | bool
+
+- name: Create the openarc user
+  ansible.builtin.user:
+    name: openarc
+    system: true
+    shell: /usr/sbin/nologin
+    home: /run/openarc
+    create_home: false
+  when: mail_arc | bool
+  become: true
+
+# In check mode the openarc user does not exist yet, so ownership cannot be checked.
+- name: Create the OpenARC key directory
+  ansible.builtin.file:
+    path: /etc/openarc/keys
+    state: directory
+    owner: openarc
+    group: openarc
+    mode: "0700"
+  when: mail_arc | bool
+  ignore_errors: "{{ ansible_check_mode }}"
+  become: true
+
+- name: Look for this server's ARC key
+  ansible.builtin.stat:
+    path: "/etc/openarc/keys/{{ mail_arc_selector }}.private"
+  register: mail_arc_key
+  when: mail_arc | bool
+  become: true
+
+- name: Generate this server's ARC key (never stored in this repository)
+  ansible.builtin.shell: |
+    set -e
+    umask 077
+    openssl genrsa -traditional -out /etc/openarc/keys/{{ mail_arc_selector }}.private 2048
+    chown openarc:openarc /etc/openarc/keys/{{ mail_arc_selector }}.private
+  args:
+    creates: "/etc/openarc/keys/{{ mail_arc_selector }}.private"
+  when:
+    - mail_arc | bool
+    - not mail_arc_key.stat.exists
+  become: true
+  notify: Restart openarc
+
+- name: Keep the ARC key readable only by openarc
+  ansible.builtin.file:
+    path: "/etc/openarc/keys/{{ mail_arc_selector }}.private"
+    owner: openarc
+    group: openarc
+    mode: "0600"
+  when:
+    - mail_arc | bool
+    - mail_arc_key.stat.exists
+  ignore_errors: "{{ ansible_check_mode }}"
+  become: true
+
+- name: Read the ARC public key
+  ansible.builtin.shell: >-
+    set -o pipefail;
+    openssl rsa -in /etc/openarc/keys/{{ mail_arc_selector }}.private -pubout -outform DER 2>/dev/null | base64 -w0
+  args:
+    executable: /bin/bash
+  register: mail_arc_pub
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  when: mail_arc | bool
+  become: true
+
+- name: Show the ARC DNS record to publish (TXT)
+  ansible.builtin.debug:
+    msg: '{{ mail_arc_selector }}._domainkey.{{ mail_arc_domain }} TXT "v=DKIM1; k=rsa; h=sha256; p={{ mail_arc_pub.stdout }}"'
+  when:
+    - mail_arc | bool
+    - mail_arc_pub.stdout | default('') | length > 0
+
+- name: Configure OpenARC
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: openarc.conf.j2, dest: /etc/openarc.conf }
+    - { src: host_list.j2, dest: /etc/openarc/peers }
+    - { src: openarc.service.j2, dest: /etc/systemd/system/openarc.service }
+  loop_control:
+    label: "{{ item.dest }}"
+  vars:
+    host_list: "{{ mail_arc_skip }}"
+    host_list_purpose: "Connections OpenARC leaves alone: this server and the relay hosts"
+  when: mail_arc | bool
+  become: true
+  notify:
+    - Reload systemd
+    - Restart openarc
+
+- name: Keep OpenARC running
+  ansible.builtin.systemd_service:
+    name: openarc
+    enabled: true
+    state: started
+    daemon_reload: true
+  when:
+    - mail_arc | bool
+    - not ansible_check_mode
+  become: true

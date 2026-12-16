@@ -1,0 +1,4 @@
+# Pass the HamWAN domains to the primary (managed by Ansible, mail role).
+{% for domain in mail_domains %}
+{{ domain }}	smtp:[{{ mail_primary_host }}]:25
+{% endfor %}

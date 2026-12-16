@@ -1,0 +1,63 @@
+---
+# Backup MX: build the list of valid recipients from the primary, and pass the HamWAN domains to it.
+# Without a recipient list a backup MX accepts mail for any address and later has to bounce it to
+# forged senders (backscatter), so the play stops if the list comes back empty.
+
+- name: Read the primary's aliases
+  ansible.builtin.command: postalias -s hash:/etc/aliases
+  delegate_to: "{{ mail_primary_host }}"
+  register: mail_primary_aliases
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Read the primary's Mailman list addresses
+  ansible.builtin.command: postmap -s hash:/var/lib/mailman3/data/postfix_lmtp
+  delegate_to: "{{ mail_primary_host }}"
+  register: mail_primary_lists
+  changed_when: false
+  check_mode: false
+  become: true
+
+- name: Work out the backup's recipient list
+  ansible.builtin.set_fact:
+    mail_backup_recipients: >-
+      {%- set out = [] -%}
+      {%- for line in mail_primary_aliases.stdout_lines -%}
+      {%- set name = line.split(':')[0] | trim -%}
+      {%- if name and '@' not in name -%}
+      {%- for domain in mail_domains -%}{%- set _ = out.append(name ~ '@' ~ domain) -%}{%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- for line in mail_primary_lists.stdout_lines -%}
+      {%- set address = line.split()[0] -%}
+      {%- if '@' in address -%}{%- set _ = out.append(address) -%}{%- endif -%}
+      {%- endfor -%}
+      {{ out | unique | sort }}
+
+- name: Stop if the primary gave no recipients
+  ansible.builtin.assert:
+    that: mail_backup_recipients | length > 0
+    fail_msg: "No aliases or list addresses were read from {{ mail_primary_host }}; refusing to install an empty recipient list."
+
+- name: Install the backup's recipient list, SRS bounce pattern and transport
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/postfix/{{ item }}"
+    mode: "0644"
+  loop:
+    - relay_recipients
+    - relay_recipients_srs
+    - transport
+  become: true
+  register: mail_backup_maps
+  notify: Reload Postfix
+
+- name: Rebuild the hash maps
+  ansible.builtin.command: "postmap /etc/postfix/{{ item.item }}"
+  loop: "{{ mail_backup_maps.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.changed and item.item != 'relay_recipients_srs'
+  changed_when: true
+  become: true

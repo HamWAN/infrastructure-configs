@@ -1,0 +1,3 @@
+{% for domain in mail_dkim_sign_domains %}
+{{ mail_dkim_selector }}._domainkey.{{ domain }} {{ domain }}:{{ mail_dkim_selector }}:/etc/opendkim/keys/{{ mail_dkim_domain }}/{{ mail_dkim_selector }}.private
+{% endfor %}

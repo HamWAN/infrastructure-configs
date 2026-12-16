@@ -1,0 +1,13 @@
+---
+# HamWAN mail servers (roles/mail/README.md).
+#   ansible-playbook -i inventories/psdr mail.yml --check --diff -e @<private vars file>
+# The private vars file holds the values that name people (SpamAssassin allowlist, report
+# recipients); without it those two files are left as they are.
+
+- name: Mail servers
+  hosts: mail_servers
+  gather_facts: false
+  roles:
+    - mail
+  tags:
+    - mail

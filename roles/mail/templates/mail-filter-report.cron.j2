@@ -1,0 +1,2 @@
+# Weekly mail filter report (managed by Ansible, mail role).
+0 7 * * 1 root /usr/local/sbin/mail-filter-report --days 7 --mail {{ mail_report_recipients | join(',') }}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Reload Postfix after a certificate renewal so smtpd presents the new cert (added 2026-11-27).
+systemctl reload postfix

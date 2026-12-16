@@ -1,0 +1,78 @@
+---
+# HamWAN additions to Mailman 3: X-Original-From on list posts whose From: Mailman rewrites.
+# Included from main.yml when mail_mailman_original_from is true (primary only).  Mailman itself
+# is not managed by this role; these tasks add one plugin and point every list at its pipeline.
+# See README.md, "Mailman: X-Original-From".
+
+- name: Stop if Mailman is not installed
+  ansible.builtin.stat:
+    path: /etc/mailman3/mailman.cfg
+  register: mail_mailman_cfg
+  become: true
+
+- name: Check that Mailman is installed
+  ansible.builtin.assert:
+    that: mail_mailman_cfg.stat.exists
+    fail_msg: "mail_mailman_original_from is true but /etc/mailman3/mailman.cfg does not exist."
+
+- name: Find the site-packages directory Mailman's Python reads
+  ansible.builtin.command: python3 -c "import site; print(site.getsitepackages()[0])"
+  register: mail_python_site
+  changed_when: false
+  check_mode: false
+
+- name: Install the hamwan_mailman plugin package
+  ansible.builtin.copy:
+    src: hamwan_mailman/
+    dest: "{{ mail_python_site.stdout }}/hamwan_mailman/"
+    owner: root
+    group: root
+    mode: u=rwX,go=rX
+  register: mail_mailman_pkg
+  become: true
+
+- name: Enable the plugin in mailman.cfg
+  ansible.builtin.blockinfile:
+    path: /etc/mailman3/mailman.cfg
+    marker: "# {mark} HamWAN mail role: X-Original-From plugin (roles/mail/README.md)"
+    block: |
+      [plugin.hamwan_mailman]
+      class: hamwan_mailman.plugin.HamWANPlugin
+      enabled: yes
+  register: mail_mailman_plugin_cfg
+  become: true
+
+# The lists must not be pointed at the pipeline before Mailman has loaded it, so restart now
+# rather than at the end of the play.
+- name: Restart Mailman to load the plugin
+  ansible.builtin.service:
+    name: mailman3
+    state: restarted
+  when: mail_mailman_pkg is changed or mail_mailman_plugin_cfg is changed
+  become: true
+
+- name: Check that Mailman has loaded the plugin
+  ansible.builtin.command:
+    cmd: runuser -u list -- mailman shell -r hamwan_mailman.tools.loaded
+    chdir: /tmp
+  register: mail_mailman_loaded
+  changed_when: false
+  failed_when: mail_mailman_loaded.stdout_lines[-1] | default('') != 'loaded'
+  check_mode: false
+  when: not ansible_check_mode or (mail_mailman_pkg is not changed and mail_mailman_plugin_cfg is not changed)
+  become: true
+
+- name: Point every list at the HamWAN posting pipeline
+  ansible.builtin.command:
+    cmd: "runuser -u list -- mailman shell -l '^.*$' -r hamwan_mailman.tools.pipeline {{ 'check' if ansible_check_mode else 'apply' }}"
+    chdir: /tmp
+  register: mail_mailman_pipeline
+  changed_when: mail_mailman_pipeline.stdout_lines | select('match', '^change ') | list | length > 0
+  check_mode: false
+  when: not ansible_check_mode or (mail_mailman_pkg is not changed and mail_mailman_plugin_cfg is not changed)
+  become: true
+
+- name: Show the lists that were switched
+  ansible.builtin.debug:
+    msg: "{{ mail_mailman_pipeline.stdout_lines | select('match', '^change ') | list }}"
+  when: mail_mailman_pipeline.stdout_lines | default([]) | select('match', '^change ') | list | length > 0
